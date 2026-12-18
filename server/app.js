@@ -140,7 +140,7 @@ function createApp(overrides = {}) {
     return { user, recoveryCode };
   }));
   app.post('/api/auth/recovery-code', authLimiter, requireUser, wrap((req) => ({ recoveryCode: auth.regenerateRecovery(req.user.id, (req.body || {}).password) })));
-  app.get('/healthz', (req, res) => res.json({ ok: true }));
+  app.get('/healthz', (req, res) => res.json({ ok: true, respaldo: config.backupStatus || (config.store ? 'activo' : 'no configurado') }));
   app.get('/api/me', (req, res) => {
     if (!req.user) return res.json({ user: null });
     const row = db.prepare('SELECT avatar FROM users WHERE id = ?').get(req.user.id);

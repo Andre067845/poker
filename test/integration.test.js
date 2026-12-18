@@ -620,3 +620,26 @@ test('bono 7-2: quien gana con 7 y 2 cobra Bs 1 de cada jugador', async (t) => {
   const acc = (await ss[0].call('table:accounts')).accounts;
   assert.equal(acc.players.reduce((a, p) => a + p.balance, 0), 0);
 });
+
+test('si la base de respaldo falla, el servidor arranca igual y no pisa la copia', async () => {
+  const os = require('node:os');
+  const path = require('node:path');
+  const fs = require('node:fs');
+  const { restoreWithRetries } = require('../server/persist');
+  let saves = 0; let loads = 0;
+  const broken = { async load() { loads++; throw new Error('getaddrinfo ENOTFOUND'); }, async save() { saves++; } };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'poker-x-'));
+  const ok = await restoreWithRetries(broken, path.join(dir, 'p.db'), { tries: 2, waitMs: 10 });
+  assert.equal(ok, false);
+  assert.equal(loads, 2, 'reintenta');
+  const inst = createApp({ dbFile: path.join(dir, 'p.db'), backupStatus: 'sin conexión' });
+  const base = `http://127.0.0.1:${await inst.listen(0)}`;
+  const r = await client(base).get('/healthz');
+  assert.equal(r.data.ok, true);
+  assert.equal(r.data.respaldo, 'sin conexión');
+  const e = await client(base).post('/api/auth/name', { username: 'Andre' });
+  assert.equal(e.status, 200, 'se puede entrar igual');
+  await inst.close();
+  assert.equal(saves, 0, 'no sube una base vacía encima de la copia buena');
+  fs.rmSync(dir, { recursive: true, force: true });
+});

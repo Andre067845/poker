@@ -14,7 +14,7 @@ function pgStore(connectionString) {
   const { Client } = require('pg');
   let ready = false;
   async function withClient(fn) {
-    const c = new Client({ connectionString, connectionTimeoutMillis: 20000 });
+    const c = new Client({ connectionString, connectionTimeoutMillis: 8000, query_timeout: 15000 });
     await c.connect();
     try {
       if (!ready) {
@@ -54,6 +54,23 @@ async function restoreSnapshot(store, dbFile) {
   return true;
 }
 
+/**
+ * Igual que restoreSnapshot pero tolera fallas: reintenta (Neon puede tardar en despertar)
+ * y devuelve false si no hubo forma de conectar, sin lanzar el error.
+ */
+async function restoreWithRetries(store, dbFile, { tries = 3, waitMs = 3000 } = {}) {
+  for (let i = 1; i <= tries; i++) {
+    try {
+      await restoreSnapshot(store, dbFile);
+      return true;
+    } catch (e) {
+      console.error(`Respaldo: intento ${i} de ${tries} falló: ${e.message}`);
+      if (i < tries) await new Promise((r) => setTimeout(r, waitMs));
+    }
+  }
+  return false;
+}
+
 /** Sube una copia consistente de la base cada `intervalMs` si hubo cambios. */
 function startBackups(db, store, { intervalMs = 15000 } = {}) {
   let savedAt = -1;
@@ -85,4 +102,4 @@ function startBackups(db, store, { intervalMs = 15000 } = {}) {
   return { snapshot, stop: () => clearInterval(timer) };
 }
 
-module.exports = { pgStore, restoreSnapshot, startBackups };
+module.exports = { pgStore, restoreSnapshot, restoreWithRetries, startBackups };

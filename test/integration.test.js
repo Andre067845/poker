@@ -643,3 +643,67 @@ test('si la base de respaldo falla, el servidor arranca igual y no pisa la copia
   assert.equal(saves, 0, 'no sube una base vacía encima de la copia buena');
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('votación para expulsar: solo el creador la abre, 70% decide y el expulsado puede volver', async (t) => {
+  const inst = createApp({ dbFile: ':memory:', resultDelayMs: 60000, graceMs: 60000, sweepMs: 1000, voteMs: 400 });
+  const base = `http://127.0.0.1:${await inst.listen(0)}`;
+  const names = ['Dueno', 'Benja', 'Caro', 'Dani'];
+  const cs = names.map(() => client(base));
+  for (let i = 0; i < 4; i++) await cs[i].post('/api/auth/name', { username: names[i] });
+  const code = (await cs[0].post('/api/tables', { name: 'Votos', maxPlayers: 6, startingStack: 30, blindMode: 'sb', smallBlind: 1, turnSeconds: 30, allowRebuy: true, maxBuyin: 100 })).data.table.code;
+  const ss = cs.map((c) => c.socket());
+  t.after(async () => { ss.forEach((s) => s.close()); await inst.close(); });
+  const chats = [];
+  ss[0].on('table:chat', (m) => chats.push(m));
+  const kicked = [];
+  ss[1].on('table:event', (e) => { if (e.kind === 'kicked') kicked.push(e); });
+  await Promise.all(ss.map((s) => s.ready));
+  for (let i = 0; i < 4; i++) { await ss[i].call('table:join', { code }); assert.ok((await ss[i].call('table:sit', { amount: 30, requestId: `vote-sit-0${i}` })).ok); }
+  await until(() => ss.every((s) => s.state && s.state.seats.filter(Boolean).length === 4), 2000, 'cuatro sentados');
+  const seatOf = (i) => ss[i].state.mySeat;
+
+  // solo el creador puede abrir la votación
+  let ack = await ss[2].call('table:vote-start', { seat: seatOf(1) });
+  assert.equal(ack.ok, false);
+  ack = await ss[0].call('table:vote-start', { seat: seatOf(0) });
+  assert.equal(ack.ok, false, 'no puede expulsarse a sí mismo');
+
+  // votación 1: 3 votantes (sin el votado), hacen falta 3 (70% de 3 = 2,1 → 3). Un "no" alcanza para que no se pueda llegar.
+  ack = await ss[0].call('table:vote-start', { seat: seatOf(1) });
+  assert.ok(ack.ok, ack.error);
+  await until(() => ss[1].state.vote, 2000, 'todos ven la votación');
+  assert.equal(ss[1].state.vote.isTarget, true);
+  assert.equal(ss[1].state.vote.canVote, false, 'el votado no vota');
+  assert.equal(ss[2].state.vote.needed, 3);
+  assert.equal((await ss[0].call('table:vote-start', { seat: seatOf(2) })).ok, false, 'una votación por vez');
+  const vid = ss[2].state.vote.id;
+  assert.ok((await ss[0].call('table:vote', { voteId: vid, yes: true })).ok);
+  assert.equal((await ss[0].call('table:vote', { voteId: vid, yes: true })).ok, false, 'un voto por persona');
+  assert.equal((await ss[1].call('table:vote', { voteId: vid, yes: false })).ok, false);
+  assert.ok((await ss[2].call('table:vote', { voteId: vid, yes: false })).ok);
+  await until(() => !ss[0].state.vote, 2000, 'votación terminada');
+  assert.ok(ss[0].state.seats[seatOf(1)], 'no fue expulsado');
+  assert.ok(chats.some((m) => m.system && /no fue expulsado/.test(m.text)));
+
+  // votación 2: todos sí → expulsado
+  const benjaSeat = seatOf(1);
+  ack = await ss[0].call('table:vote-start', { seat: benjaSeat });
+  await until(() => ss[2].state.vote && ss[2].state.vote.id !== vid, 2000, 'nueva votación');
+  const vid2 = ss[2].state.vote.id;
+  for (const i of [0, 2, 3]) assert.ok((await ss[i].call('table:vote', { voteId: vid2, yes: true })).ok);
+  await until(() => kicked.length === 1 && !ss[0].state.seats[benjaSeat], 2000, 'expulsado');
+  assert.equal(ss[1].state.mySeat, null, 'el expulsado queda mirando');
+  assert.ok(chats.some((m) => m.system && /fue expulsado/.test(m.text)));
+  // sus Bs quedan en las cuentas como retirados
+  const acc = (await ss[0].call('table:accounts')).accounts;
+  assert.equal(acc.players.find((p) => p.username === 'Benja').withdrawn, 30);
+  // puede volver a entrar sin problema
+  ack = await ss[1].call('table:sit', { amount: 30, requestId: 'vote-sit-volver' });
+  assert.ok(ack.ok, ack.error);
+
+  // votación 3: nadie vota → se vence el tiempo y no se expulsa
+  ack = await ss[0].call('table:vote-start', { seat: seatOf(3) });
+  assert.ok(ack.ok);
+  await until(() => chats.some((m) => m.system && /se terminó el tiempo/.test(m.text)), 3000, 'vencimiento');
+  assert.ok(ss[0].state.seats[seatOf(3)]);
+});

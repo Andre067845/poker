@@ -224,6 +224,8 @@ function createApp(overrides = {}) {
     socket.on('table:accounts', handler(() => ({ accounts: needRoom().accounts() })));
     socket.on('table:show', handler(() => { needRoom().showCards(user); }));
     socket.on('table:chat', handler((p) => ({ message: needRoom().sendChat(user, p) })));
+    socket.on('table:vote-start', handler((p) => needRoom().startKickVote(user, p)));
+    socket.on('table:vote', handler((p) => { needRoom().castVote(user, p); }));
     socket.on('table:exit', handler(() => { if (room) { room.detachSocket(socket, user.id); room = null; } }));
     socket.on('disconnect', () => { if (room) room.detachSocket(socket, user.id); });
   });

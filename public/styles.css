@@ -560,3 +560,23 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
   .my-cards .card, .action-panel.my-turn .my-cards .card { --card-w: 28px; }
   .facts { font-size: .7rem; }
 }
+
+/* votación para expulsar */
+.vote-banner { display: flex; align-items: center; gap: .4em .9em; flex-wrap: wrap; justify-content: center; padding: .45em .8em; background: #3a1d22; border-bottom: 1px solid #a33a44; font-size: .9rem; }
+.vote-banner .vote-count { color: var(--muted); font-size: .82rem; }
+.vote-banner .vote-count b { color: var(--text); }
+.vote-banner .vote-actions { display: flex; gap: 6px; align-items: center; }
+.vote-banner .btn.small { min-height: 34px; }
+.vote-admin { padding: .5em .7em; border-top: 1px solid var(--line); display: grid; gap: .35em; background: rgba(163,58,68,.12); }
+.vote-admin-title { font-weight: 700; font-size: .9rem; }
+.vote-admin-row { display: flex; gap: 6px; }
+.vote-admin-row select { min-height: 36px; padding: .2em .5em; flex: 1; }
+.chat-msg.system { align-self: center; max-width: 100%; background: #2a2f3a; border: 1px dashed #59617a; text-align: center; }
+.chat-msg.system .who { color: var(--accent); }
+@media (orientation: landscape) and (max-height: 520px) {
+  .table-page .vote-banner { grid-column: 1 / -1; padding: .2em .6em; font-size: .8rem; }
+  .table-page { grid-template-rows: auto auto minmax(0, 1fr); }
+  .table-stage, .action-panel { grid-row: 3; }
+}
+
+@media (min-width: 701px) { .table-page.chat-open .vote-banner { padding-right: 350px; } }

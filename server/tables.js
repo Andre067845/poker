@@ -89,6 +89,7 @@ class Room {
     this.closing = false;
     this.chat = []; // últimos mensajes (en memoria)
     this.chatTimes = new Map(); // userId -> marcas de tiempo recientes (anti-spam)
+    this.vote = null; // votación para expulsar en curso
     this._restore();
   }
 
@@ -327,6 +328,7 @@ class Room {
     });
     this.seats[si] = null;
     this.emitEvent({ kind: 'standup', seat: si, username: s.username, reason });
+    this._voteSeatGone(s.userId);
     const sid = this.session.id;
     if (this.seatedCount() === 0) this._endSession();
     this.pushAccounts(sid);
@@ -345,6 +347,7 @@ class Room {
       }
     });
     const finalAccounts = this.session ? sessionAccounts(this.db, this.session.id) : null;
+    if (this.vote) { clearTimeout(this.vote.timer); this.vote = null; }
     this.t.status = 'closed';
     this.seats.fill(null);
     this._endSession();
@@ -555,6 +558,117 @@ class Room {
     return m;
   }
 
+  // ------------------------------------------------------------------ votación para expulsar
+  /** Mensaje del sistema en el chat (votaciones). */
+  _systemChat(text) {
+    const at = Date.now();
+    const m = { id: `${at}-sys-${Math.random().toString(36).slice(2, 8)}`, userId: null, username: 'Mesa', seat: null, text, system: true, at };
+    this.chat.push(m);
+    if (this.chat.length > 60) this.chat.shift();
+    this.io.to(this.roomName).emit('table:chat', m);
+  }
+
+  /** Solo el creador de la mesa puede abrir una votación para expulsar a un jugador sentado. */
+  startKickVote(user, { seat }) {
+    if (user.id !== this.t.owner_id) throw new UserError('Solo el creador de la mesa puede crear una votación para expulsar');
+    if (this.vote) throw new UserError('Ya hay una votación en curso');
+    const target = Number.isInteger(seat) ? this.seats[seat] : null;
+    if (!target) throw new UserError('Ese jugador ya no está sentado en la mesa');
+    if (target.userId === user.id) throw new UserError('No podés expulsarte a vos mismo');
+    const voters = this.seats.filter((x) => x && x.userId !== target.userId).map((x) => x.userId);
+    if (!voters.length) throw new UserError('No hay quién vote');
+    const ms = this.cfg.voteMs || 120000;
+    this.vote = {
+      id: crypto.randomUUID(),
+      targetId: target.userId,
+      targetName: target.username,
+      voters: new Set(voters),
+      yes: new Set(),
+      no: new Set(),
+      endsAt: Date.now() + ms,
+    };
+    const vid = this.vote.id;
+    this.vote.timer = setTimeout(() => {
+      if (this.vote && this.vote.id === vid) this._finishVote('tiempo');
+    }, ms);
+    this._systemChat(`🗳️ ${user.username} abrió una votación para expulsar a ${target.username}. Se necesita el 70% de los votos.`);
+    this.broadcast();
+    return { voteId: vid };
+  }
+
+  castVote(user, { voteId, yes }) {
+    const v = this.vote;
+    if (!v || v.id !== voteId) throw new UserError('Esa votación ya terminó');
+    if (!v.voters.has(user.id)) throw new UserError(user.id === v.targetId ? 'No podés votar en tu propia expulsión' : 'No podés votar en esta votación');
+    if (v.yes.has(user.id) || v.no.has(user.id)) throw new UserError('Ya votaste');
+    (yes ? v.yes : v.no).add(user.id);
+    this._checkVote();
+    if (this.vote === v) this.broadcast();
+  }
+
+  _voteNeeded(v) { return Math.ceil(v.voters.size * 0.7); }
+
+  /** Se decide cuando el Sí o el No llegan al 70% de los votantes; si el Sí ya no puede llegar, no se expulsa. */
+  _checkVote() {
+    const v = this.vote;
+    if (!v) return;
+    const need = this._voteNeeded(v);
+    const pending = v.voters.size - v.yes.size - v.no.size;
+    if (v.yes.size >= need) this._finishVote('si');
+    else if (v.no.size >= need || v.yes.size + pending < need) this._finishVote('no');
+  }
+
+  _finishVote(outcome) {
+    const v = this.vote;
+    if (!v) return;
+    clearTimeout(v.timer);
+    this.vote = null;
+    const tally = `(${v.yes.size} a favor, ${v.no.size} en contra de ${v.voters.size})`;
+    if (outcome === 'si') {
+      this._systemChat(`🚪 ${v.targetName} fue expulsado de la mesa por votación ${tally}. Puede volver a entrar cuando quiera.`);
+      this.emitEvent({ kind: 'kicked', userId: v.targetId, username: v.targetName });
+      // Igual que si se levantara: se retira de la mano en curso y se va con sus Bs (quedan en las cuentas).
+      const si = this.seatOf(v.targetId);
+      if (si >= 0) this.leave({ id: v.targetId });
+    } else if (outcome === 'cancelada') {
+      this._systemChat(`La votación para expulsar a ${v.targetName} se canceló porque dejó la mesa.`);
+    } else {
+      this._systemChat(`✋ ${v.targetName} no fue expulsado ${tally}${outcome === 'tiempo' ? ': se terminó el tiempo' : ''}.`);
+    }
+    this.broadcast();
+  }
+
+  /** Alguien dejó la mesa: si era el votado se cancela; si era votante, deja de contar. */
+  _voteSeatGone(userId) {
+    const v = this.vote;
+    if (!v) return;
+    if (userId === v.targetId) { this._finishVote('cancelada'); return; }
+    if (v.voters.delete(userId)) {
+      v.yes.delete(userId); v.no.delete(userId);
+      if (!v.voters.size) { this._finishVote('no'); return; }
+      this._checkVote();
+    }
+  }
+
+  _voteView(userId) {
+    const v = this.vote;
+    if (!v) return null;
+    const ts = this.seatOf(v.targetId);
+    return {
+      id: v.id,
+      targetName: v.targetName,
+      targetSeat: ts >= 0 ? ts : null,
+      isTarget: userId === v.targetId,
+      yes: v.yes.size,
+      no: v.no.size,
+      voters: v.voters.size,
+      needed: this._voteNeeded(v),
+      endsAt: v.endsAt,
+      canVote: v.voters.has(userId) && !v.yes.has(userId) && !v.no.has(userId),
+      myVote: v.yes.has(userId) ? 'si' : v.no.has(userId) ? 'no' : null,
+    };
+  }
+
   /** Manda a todos los de la mesa las cuentas actualizadas (cada uno las guarda en su dispositivo). */
   pushAccounts(sessionId = this.session && this.session.id) {
     if (!sessionId) return;
@@ -640,6 +754,7 @@ class Room {
       isOwner: userId === this.t.owner_id,
       canStart: this.canStart(userId),
       mySeat: mySeat >= 0 ? mySeat : null,
+      vote: this._voteView(userId),
       canShowCards: !!(!h && this.lastResult && mySeat >= 0 && this.lastHoles && this.lastHoles.has(userId) && !revealed.has(mySeat)),
       seats,
       hand,
@@ -721,7 +836,7 @@ class TableManager {
 
   stop() {
     clearInterval(this._sweepTimer);
-    for (const r of this.rooms.values()) { clearTimeout(r.turnTimer); clearTimeout(r.nextHandTimer); }
+    for (const r of this.rooms.values()) { clearTimeout(r.turnTimer); clearTimeout(r.nextHandTimer); if (r.vote) clearTimeout(r.vote.timer); }
   }
 
   room(tableId) {

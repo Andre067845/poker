@@ -595,11 +595,18 @@ function renderTable(code, opts = {}) {
       <button class="icon-btn wide-only" id="t-sound" title="Sonido">${sounds.enabled ? '🔊' : '🔇'}</button>
       <button class="icon-btn" id="t-menu" title="Más opciones">⋯</button>
     </div>
+    <div class="vote-banner hidden" id="vote-banner" role="status" aria-live="polite"></div>
     <div class="table-stage"><div class="table-area" id="area"><div class="felt"></div></div></div>
     <div class="action-panel" id="panel"></div>
     <aside class="chat-drawer hidden" id="chat" aria-label="Chat de la mesa">
       <div class="chat-head"><b>Chat de la mesa</b><span class="spacer"></span><button class="icon-btn" id="chat-close" aria-label="Cerrar chat">✕</button></div>
       <div class="chat-list" id="chat-list"><p class="muted small chat-empty">Todavía no hay mensajes. ¡Saludá a la mesa!</p></div>
+      <div class="vote-admin hidden" id="vote-admin">
+        <div class="vote-admin-title">🗳️ Votación para expulsar <span class="muted small">(solo el creador)</span></div>
+        <div class="vote-admin-row"><select id="vote-target" aria-label="Jugador a expulsar"></select>
+          <button type="button" class="btn small red" id="vote-start">Crear votación</button></div>
+        <div class="muted small">Votan los demás jugadores sentados. Se decide cuando el Sí o el No llegan al 70%.</div>
+      </div>
       <div class="chat-quick" id="chat-quick"></div>
       <form class="chat-form" id="chat-form"><input type="text" id="chat-input" maxlength="200" placeholder="Escribí un mensaje…" autocomplete="off" aria-label="Mensaje">
         <button class="btn primary">Enviar</button></form>
@@ -672,6 +679,9 @@ function renderTable(code, opts = {}) {
     if (m.accounts) modal(`${accountsHtml(m.accounts, 'Cuentas finales')}<div class="row"><a class="btn" href="/historial" data-link data-close>Ver historial</a><button class="btn primary" data-close>Cerrar</button></div>`);
   });
   socket.on('table:event', (ev) => {
+    if (ev.kind === 'kicked' && state.user && ev.userId === state.user.id) {
+      toast('Fuiste expulsado de la mesa por votación. Podés volver a sentarte cuando quieras.', 'err');
+    }
     if (ev.kind === 'deal') sounds.play('deal');
     else if (ev.kind === 'action') {
       pendingAnims.set(ev.seat, ev.type);
@@ -682,10 +692,56 @@ function renderTable(code, opts = {}) {
     else if (ev.kind === 'standup' && st && ev.reason === 'disconnect') toast(`${ev.username} perdió la conexión y dejó la mesa`);
   });
 
+  // ---------- votación para expulsar
+  let voteKey = '';
+  function renderVote() {
+    const banner = document.getElementById('vote-banner');
+    const admin = document.getElementById('vote-admin');
+    if (!banner || !st) return;
+    // apartado del creador en el chat
+    const others = st.seats.filter((x) => x && x.userId !== state.user.id);
+    const showAdmin = st.isOwner && st.table.status === 'open' && others.length > 0;
+    admin.classList.toggle('hidden', !showAdmin);
+    if (showAdmin) {
+      const sel = document.getElementById('vote-target');
+      const opts = others.map((x) => `<option value="${x.seat}">${esc(x.username)}</option>`).join('');
+      if (sel.dataset.opts !== opts) { const prev = sel.value; sel.innerHTML = opts; sel.dataset.opts = opts; if ([...sel.options].some((o) => o.value === prev)) sel.value = prev; }
+      document.getElementById('vote-start').disabled = !!st.vote;
+    }
+    // cartel de la votación en curso, para todos
+    const v = st.vote;
+    const key = JSON.stringify(v);
+    if (key === voteKey) return;
+    voteKey = key;
+    banner.classList.toggle('hidden', !v);
+    if (!v) { banner.innerHTML = ''; return; }
+    let actions;
+    if (v.isTarget) actions = '<span class="muted small">Se está votando tu expulsión.</span>';
+    else if (v.canVote) actions = '<button type="button" class="btn small red" data-vote="1">Sí, expulsar</button><button type="button" class="btn small" data-vote="0">No</button>';
+    else if (v.myVote) actions = `<span class="muted small">Votaste ${v.myVote === 'si' ? 'Sí' : 'No'}.</span>`;
+    else actions = '<span class="muted small">No votás en esta votación.</span>';
+    banner.innerHTML = `<div class="vote-q">🗳️ ¿Expulsar a <b>${esc(v.targetName)}</b>?</div>
+      <div class="vote-count">Sí <b>${v.yes}</b> · No <b>${v.no}</b> · de ${v.voters} (hacen falta ${v.needed}) · <span data-vote-ends="${v.endsAt}"></span></div>
+      <div class="vote-actions">${actions}</div>`;
+    banner.querySelectorAll('[data-vote]').forEach((b) => b.addEventListener('click', async () => {
+      banner.querySelectorAll('[data-vote]').forEach((x) => { x.disabled = true; });
+      const r = await call('table:vote', { voteId: v.id, yes: b.dataset.vote === '1' });
+      if (!r.ok) { toast(r.error, 'err'); voteKey = ''; renderVote(); }
+    }));
+    tickVote();
+  }
+  function tickVote() {
+    const el = document.querySelector('[data-vote-ends]');
+    if (!el) return;
+    const left = Math.max(0, Math.ceil((Number(el.dataset.voteEnds) - (Date.now() + clockOffset)) / 1000));
+    el.textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+  }
+
   function applyState(s) {
     requestAnimationFrame(fitArea);
     if (!s) return;
     st = s;
+    renderVote();
     clockOffset = s.serverTime - Date.now();
     document.getElementById('t-title').textContent = `${s.table.name} · ${blindsText(s.table)}`;
     const myTurn = s.hand && s.mySeat != null && s.hand.turnSeat === s.mySeat;
@@ -932,7 +988,7 @@ function renderTable(code, opts = {}) {
     if (empty) empty.remove();
     const mine = state.user && m.userId === state.user.id;
     const el = document.createElement('div');
-    el.className = `chat-msg ${mine ? 'mine' : ''} ${m.quick ? 'quick' : ''}`;
+    el.className = `chat-msg ${mine ? 'mine' : ''} ${m.quick ? 'quick' : ''} ${m.system ? 'system' : ''}`;
     el.innerHTML = `<span class="who">${esc(m.username)}</span> <span class="when">${fmtTime(new Date(m.at).toISOString()).slice(0, 5)}</span><div class="txt">${esc(m.text)}</div>`;
     list.appendChild(el);
     while (list.children.length > 80) list.firstElementChild.remove();
@@ -960,6 +1016,7 @@ function renderTable(code, opts = {}) {
   function setChatOpen(open) {
     chatOpen = open;
     document.getElementById('chat').classList.toggle('hidden', !open);
+    document.querySelector('.table-page').classList.toggle('chat-open', open);
     if (open) {
       unread = 0; updateBadge();
       const list = document.getElementById('chat-list');
@@ -977,7 +1034,18 @@ function renderTable(code, opts = {}) {
     if (await sendChat({ text })) inp.value = '';
   });
 
+  document.getElementById('vote-start').addEventListener('click', async () => {
+    const sel = document.getElementById('vote-target');
+    const name = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : '';
+    if (!sel.value) return;
+    const ok = await confirmDialog('¿Crear votación?', `Se va a votar si ${name} es expulsado de la mesa. Si se expulsa, se va con sus Bs y puede volver a entrar cuando quiera.`, 'Crear votación');
+    if (!ok) return;
+    const r = await call('table:vote-start', { seat: Number(sel.value) });
+    if (!r.ok) toast(r.error, 'err');
+  });
+
   function tickTimers() {
+    tickVote();
     const now = Date.now() + clockOffset;
     document.querySelectorAll('.timer[data-deadline]').forEach((el) => {
       const left = Math.max(0, Number(el.dataset.deadline) - now);

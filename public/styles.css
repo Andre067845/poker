@@ -580,3 +580,65 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 }
 
 @media (min-width: 701px) { .table-page.chat-open .vote-banner { padding-right: 350px; } }
+
+/* ===== torneo ===== */
+.badge.trophy { background: #3d3212; border-color: #c9a227; color: #ffe08a; }
+.trophy-btn { border-color: #c9a227; }
+.t-form .t-step { display: flex; align-items: center; gap: .6em; margin: 1.4em 0 .2em; border-top: 1px solid var(--line); padding-top: 1em; }
+.t-form .t-step h3 { margin: 0; }
+.t-n { width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; font-weight: 800; flex: none; }
+.t-pool { min-height: 44px; display: flex; align-items: center; gap: .5em; font-size: 1.25rem; color: var(--accent); }
+.chips-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chips-row input { width: 120px; }
+.t-struct { margin-top: .6em; }
+.t-struct summary { cursor: pointer; font-weight: 700; color: var(--accent); }
+.t-table { width: 100%; border-collapse: collapse; font-size: .88rem; margin-top: .4em; }
+.t-table th, .t-table td { padding: .35em .5em; border-bottom: 1px solid var(--line); text-align: left; }
+.t-table th { color: var(--muted); font-size: .78rem; }
+.t-table .num { text-align: right; }
+.t-table tr.now td { background: rgba(242,193,78,.15); font-weight: 700; }
+.t-payouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+.t-pay { text-align: left; background: var(--panel2); border: 2px solid var(--line); border-radius: 12px; padding: .6em .8em; color: var(--text); cursor: pointer; display: grid; gap: .3em; }
+.t-pay.active { border-color: var(--accent); background: #2b2a17; }
+.t-pay-pct { font-weight: 800; }
+.t-pay-ex { display: flex; flex-wrap: wrap; gap: .3em .8em; font-size: .88rem; color: var(--muted); }
+.t-pay-ex b { color: var(--accent); }
+.t-custom { margin-top: .6em; }
+.t-custom-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 6px; }
+.t-custom-grid label { display: flex; align-items: center; gap: .4em; margin: 0; font-weight: 700; }
+.t-custom-grid input { width: 70px; min-height: 36px; }
+.t-summary { margin-top: 1.4em; background: #182a20; border: 1px solid #2e7d4f; border-radius: 12px; padding: .8em 1em; }
+.t-summary h3 { margin: 0 0 .3em; }
+.t-summary ul { margin: 0; padding-left: 1.2em; display: grid; gap: .2em; }
+#tpaid.seg { display: grid; }
+.t-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .3em 1em; padding: .35em .8em; background: #1d2a17; border-bottom: 1px solid #4b6b2a; font-size: .86rem; }
+.t-bar b { color: var(--accent); }
+.t-chip { font-weight: 800; }
+.t-prizes { color: var(--muted); }
+.t-bar .btn.small { min-height: 30px; padding: .15em .7em; }
+.podium { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: .6em 0 1em; }
+.pod { background: var(--panel2); border: 1px solid var(--line); border-radius: 12px; text-align: center; padding: .6em; }
+.pod.p1 { border-color: #d4af37; background: #33291a; }
+.pod-m { font-size: 1.6rem; }
+.pod-n { font-weight: 800; }
+.pod-a { color: var(--accent); font-weight: 800; }
+.chat-tabs { display: flex; gap: 4px; }
+.chat-tabs button { background: transparent; border: 1px solid var(--line); color: var(--muted); border-radius: 8px; padding: .3em .7em; font-weight: 700; cursor: pointer; min-height: 34px; }
+.chat-tabs button.active { background: var(--panel2); color: var(--text); }
+.chat-drawer.show-manual .chat-list, .chat-drawer.show-manual .chat-quick, .chat-drawer.show-manual .chat-form, .chat-drawer.show-manual .vote-admin { display: none !important; }
+.chat-manual { flex: 1; overflow-y: auto; padding: .6em .9em 1.2em; font-size: .9rem; line-height: 1.45; }
+.manual h3 { margin-top: .2em; }
+.manual h4 { margin: 1em 0 .3em; color: var(--accent); }
+.manual p { margin: .3em 0; }
+.manual ul { margin: .3em 0; padding-left: 1.2em; }
+.man-box { background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; padding: .6em .8em; }
+.man-box h4 { margin-top: 0; }
+@media (max-width: 700px) {
+  .t-bar { font-size: .74rem; gap: .2em .7em; padding: .25em .5em; }
+  .t-prizes { display: none; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .table-page .t-bar { grid-column: 1 / -1; font-size: .72rem; padding: .15em .5em; }
+  .table-page { grid-template-rows: auto auto auto minmax(0, 1fr); }
+  .table-stage, .action-panel { grid-row: 4; }
+}

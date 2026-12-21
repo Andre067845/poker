@@ -136,6 +136,9 @@ function migrate(db) {
   if (!cols.includes('avatar')) db.exec('ALTER TABLE users ADD COLUMN avatar TEXT');
   const tcols = db.prepare('PRAGMA table_info(poker_tables)').all().map((c) => c.name);
   if (!tcols.includes('bonus72')) db.exec('ALTER TABLE poker_tables ADD COLUMN bonus72 INTEGER NOT NULL DEFAULT 0');
+  if (!tcols.includes('tourney')) db.exec('ALTER TABLE poker_tables ADD COLUMN tourney TEXT');
+  const scols = db.prepare('PRAGMA table_info(table_sessions)').all().map((c) => c.name);
+  if (!scols.includes('tourney_state')) db.exec('ALTER TABLE table_sessions ADD COLUMN tourney_state TEXT');
 }
 
 const now = () => new Date().toISOString();

@@ -707,3 +707,102 @@ test('votación para expulsar: solo el creador la abre, 70% decide y el expulsad
   await until(() => chats.some((m) => m.system && /se terminó el tiempo/.test(m.text)), 3000, 'vencimiento');
   assert.ok(ss[0].state.seats[seatOf(3)]);
 });
+
+test('torneo: inscripción, niveles, pausa, eliminaciones, premios y cuentas', async (t) => {
+  const T = require('../server/tournament');
+  // validaciones y reglas puras
+  assert.deepEqual(T.prizeAmounts(800, [50, 30, 20]), [400, 240, 160]);
+  assert.deepEqual(T.prizeAmounts(700, [45, 35, 20]), [315, 245, 140], 'lo que sobra por redondeo va al 1.º');
+  assert.deepEqual(T.blindLevels({ blindMode: 'both', smallBlind: 10, bigBlind: 20 }, 4).map((l) => [l.sb, l.bb]), [[10, 20], [15, 30], [20, 40], [30, 60]]);
+  assert.deepEqual(T.blindLevels({ blindMode: 'sb', smallBlind: 1 }, 3).map((l) => [l.sb, l.bb]), [[1, 0], [2, 0], [3, 0]]);
+  assert.deepEqual(T.effectivePayouts([50, 30, 20], 3), [65, 35], 'con 3 jugadores cobran 2');
+
+  const inst = createApp({ dbFile: ':memory:', resultDelayMs: 80, graceMs: 60000, sweepMs: 1000 });
+  const base = `http://127.0.0.1:${await inst.listen(0)}`;
+  const names = ['Andre', 'Benja', 'Caro', 'Dani'];
+  const cs = names.map(() => client(base));
+  for (let i = 0; i < 4; i++) await cs[i].post('/api/auth/name', { username: names[i] });
+  const cfg = { name: 'Copa', maxPlayers: 4, entry: 100, startingChips: 400, blindMode: 'both', smallBlind: 10, bigBlind: 20, levelMinutes: 10, turnSeconds: 30, bonus72: false, payouts: [50, 30, 20] };
+  let r = await cs[0].post('/api/tournaments', { ...cfg, payouts: [50, 30] });
+  assert.equal(r.status, 400, 'los porcentajes tienen que sumar 100');
+  r = await cs[0].post('/api/tournaments', { ...cfg, payouts: [30, 30, 20, 20] });
+  assert.equal(r.status, 400, 'no pueden cobrar todos');
+  r = await cs[0].post('/api/tournaments', { ...cfg, startingChips: 100 });
+  assert.equal(r.status, 400, 'fichas: al menos 20 big blinds');
+  r = await cs[0].post('/api/tournaments', cfg);
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  assert.equal(r.data.table.tournament.estimatedPool, 400);
+  assert.deepEqual(r.data.table.tournament.estimatedPrizes, [200, 120, 80]);
+  const code = r.data.table.code;
+  r = await cs[1].get(`/api/tables/${code}`);
+  assert.equal(r.data.table.tournamentStatus, 'registro');
+
+  const ss = cs.map((c) => c.socket());
+  t.after(async () => { ss.forEach((s) => s.close()); await inst.close(); });
+  const chats = [];
+  ss[0].on('table:chat', (m) => chats.push(m.text));
+  let ended = null;
+  ss[1].on('table:tournament-end', (x) => { ended = x; });
+  await Promise.all(ss.map((s) => s.ready));
+  for (let i = 0; i < 4; i++) {
+    await ss[i].call('table:join', { code });
+    const a = await ss[i].call('table:sit', { amount: 5, requestId: `t-sit-000${i}` });
+    assert.ok(a.ok, a.error);
+  }
+  await until(() => ss[0].state && ss[0].state.seats.filter(Boolean).length === 4, 2000, 'inscriptos');
+  assert.ok(ss[0].state.seats.filter(Boolean).every((x) => x.stack === 400), 'todos con las mismas fichas');
+  assert.equal(ss[0].state.tournament.pool, 400);
+  for (const s of ss) await s.call('table:ready', { ready: true });
+  assert.equal((await ss[1].call('table:start')).ok, false, 'solo el creador inicia');
+  assert.ok((await ss[0].call('table:start')).ok);
+  await until(() => ss[0].state.tournament.status === 'jugando' && ss[0].state.hand, 2000, 'en juego');
+  const room = inst.tables.roomByCode(code);
+  assert.deepEqual(room.ts.prizes, [200, 120, 80]);
+  assert.equal(ss[0].state.hand.sbSeat != null, true);
+  assert.equal((await ss[1].call('table:rebuy', { amount: 100, requestId: 'no-rebuy-01' })).ok, false, 'sin recargas');
+  const late = client(base); await late.post('/api/auth/name', { username: 'Tarde' });
+  const sl = late.socket(); await sl.ready; await sl.call('table:join', { code });
+  assert.equal((await sl.call('table:sit', { amount: 400, requestId: 'late-sit-01' })).ok, false, 'no se entra con el torneo empezado');
+  sl.close();
+
+  // pausa: solo el creador; el reloj se frena
+  assert.equal((await ss[1].call('table:pause', { paused: true })).ok, false);
+  assert.ok((await ss[0].call('table:pause', { paused: true })).ok);
+  const e1 = room._elapsed(); await sleep(150);
+  assert.equal(room._elapsed(), e1, 'en pausa no corre el reloj');
+  assert.ok((await ss[0].call('table:pause', { paused: false })).ok);
+  // sube el nivel: se simula que pasaron 10 minutos de juego
+  room.ts.elapsedMs += 10 * 60000;
+  room.broadcast();
+  await until(() => ss[0].state.tournament.level === 2, 3000, 'nivel 2');
+  assert.equal(ss[0].state.tournament.sb, 15);
+
+  // Dani abandona → queda eliminado (4.º, sin premio)
+  const daniSeat = ss[3].state.mySeat;
+  assert.ok((await ss[3].call('table:leave')).ok);
+
+  // el resto juega todo-al-medio hasta que quede uno
+  const sockByName = { Andre: ss[0], Benja: ss[1], Caro: ss[2] };
+  for (let guard = 0; guard < 400 && !ended; guard++) {
+    const h = room.hand;
+    if (!h || h.finished || h.turnSeat == null) { await sleep(40); continue; }
+    const seat = room.seats[h.turnSeat];
+    const L = h.legalActions(h.turnSeat);
+    const type = L.canAllIn ? 'allin' : L.canCall ? 'call' : 'check';
+    await sockByName[seat.username].call('table:action', { type, turnId: room.turnId, actionId: rid() });
+  }
+  await until(() => ended, 8000, 'fin del torneo');
+  assert.equal(room.ts.eliminated.find((e) => e.username === 'Dani').place, 4, 'el que abandona queda eliminado');
+  const acc = ended.accounts;
+  assert.equal(acc.tournament.status, 'terminado');
+  const byPlace = acc.players.slice().sort((a, b) => a.place - b.place);
+  assert.deepEqual(byPlace.map((p) => p.place), [1, 2, 3, 4]);
+  assert.deepEqual(byPlace.map((p) => p.prize), [200, 120, 80, 0]);
+  assert.deepEqual(byPlace.map((p) => p.balance), [100, 20, -20, -100]);
+  assert.equal(acc.payments.reduce((a, p) => a + p.amount, 0), 120, 'pagan los que pierden');
+  assert.ok(chats.some((x) => /ganó el torneo/.test(x)));
+  assert.ok(chats.some((x) => /Burbuja/.test(x)), 'aviso de burbuja');
+  r = await cs[2].get(`/api/history/${acc.sessionId}`);
+  assert.equal(r.data.session.tournament.status, 'terminado');
+  assert.equal(daniSeat != null, true);
+});

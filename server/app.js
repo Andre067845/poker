@@ -8,6 +8,7 @@ const { createAuth, UserError } = require('./auth');
 const { createHistory } = require('./history');
 const { TableManager } = require('./tables');
 const { startBackups } = require('./persist');
+const { PAYOUT_PRESETS } = require('./tournament');
 const { OPTIONS: AVATAR_OPTIONS, sanitizeAvatar, parseAvatar } = require('./avatar');
 
 const COOKIE = 'pk_sid';
@@ -157,6 +158,8 @@ function createApp(overrides = {}) {
   let tables; // se crea después de io
   app.get('/api/tables', requireUser, wrap((req) => ({ tables: tables.lobby(req.user) })));
   app.post('/api/tables', requireUser, wrap((req) => ({ table: tables.createTable(req.user, req.body || {}) })));
+  app.post('/api/tournaments', requireUser, wrap((req) => ({ table: tables.createTournament(req.user, req.body || {}) })));
+  app.get('/api/tournament-presets', (req, res) => res.json({ payouts: PAYOUT_PRESETS }));
   app.get('/api/tables/:code', requireUser, wrap((req) => {
     const room = tables.roomByCode(req.params.code);
     if (!room) throw new UserError('No existe una mesa con ese código', 404);
@@ -224,6 +227,7 @@ function createApp(overrides = {}) {
     socket.on('table:accounts', handler(() => ({ accounts: needRoom().accounts() })));
     socket.on('table:show', handler(() => { needRoom().showCards(user); }));
     socket.on('table:chat', handler((p) => ({ message: needRoom().sendChat(user, p) })));
+    socket.on('table:pause', handler((p) => { needRoom().setPaused(user, !!p.paused); }));
     socket.on('table:vote-start', handler((p) => needRoom().startKickVote(user, p)));
     socket.on('table:vote', handler((p) => { needRoom().castVote(user, p); }));
     socket.on('table:exit', handler(() => { if (room) { room.detachSocket(socket, user.id); room = null; } }));

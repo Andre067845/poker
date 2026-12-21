@@ -141,6 +141,21 @@ Al abrir la web (o un enlace de invitación) solo se pide un **nombre**: sin con
 - **Votación para expulsar**: dentro del chat, el creador de la mesa tiene el apartado "Votación para expulsar": elige a un jugador sentado y crea la votación. Votan los demás jugadores sentados (el votado no vota) con un cartel de Sí/No arriba de la mesa. Se decide cuando el Sí o el No llegan al 70% de los votantes; si el Sí ya no puede llegar al 70%, o pasan 2 minutos, no se expulsa. El expulsado se retira de la mano en curso, se va con sus Bs (quedan en las cuentas como retirados) y puede volver a sentarse cuando quiera. Hay una sola votación a la vez y el resultado queda en el chat.
 - **Cuentas**: el botón 💰 de la mesa muestra para todos con cuánto entró cada uno, cada carga en orden ("Entró con 30 → +20 → +50 → +10"), cuántas veces cargó, con cuánto quedó y **quién le paga a quién**. Al cerrar la mesa, todos reciben las cuentas finales, que quedan en el historial de partidas. La app no maneja dinero: solo lleva la cuenta.
 
+## Torneos
+
+Desde el lobby, **"🏆 Crear torneo"** abre un formulario paso a paso:
+
+1. **Datos:** nombre y cantidad máxima de jugadores (2 a 9).
+2. **Entrada y pozo:** cuánto paga cada jugador en Bs; el pozo se calcula solo (jugadores × entrada).
+3. **Fichas iniciales:** las mismas para todos (1.000 / 1.500 / 3.000 / 5.000 o a medida), con cuántas ciegas representan.
+4. **Ciegas:** con SB y BB o solo SB, ciegas del primer nivel y cada cuánto suben (Turbo 5 min, Rápido 8, Normal 10, Lento 15, Muy lento 20 o a medida). Se muestra la estructura completa de niveles (10/20 → 15/30 → 20/40 → 30/60 …).
+5. **Premios:** cuántos cobran (1 a 5) y cómo se reparte el pozo, con ejemplos en Bs (por ejemplo con 8 × Bs 100: 50/30/20 → 1.º Bs 400 · 2.º Bs 240 · 3.º Bs 160) o porcentajes personalizados.
+6. **Otras reglas:** bono 7 y 2 y tiempo por turno. Al final hay un resumen.
+
+Durante el torneo, una barra arriba de la mesa muestra el nivel, las ciegas, cuánto falta para que suban, las próximas ciegas, cuántos quedan, el pozo y los premios. El creador puede **pausar** (se frena el reloj). Las ciegas nuevas rigen desde la mano siguiente al cambio de nivel. No hay recargas; quien se queda sin fichas queda eliminado con su puesto, quien abandona queda eliminado, y quien se desconecta sigue en el torneo (se le pasa o retira solo). Se avisa la burbuja. Cuando queda uno aparece el **podio** y las cuentas: resultado = premio + bono 7 y 2 − entrada, con quién le paga a quién. Si entran menos jugadores de los previstos, el pozo es menor y cobran como máximo todos menos uno. Si el creador cierra la mesa a mitad de torneo, se cancela sin premios.
+
+En el chat hay una pestaña **"📘 Manual"** que explica cómo funciona el torneo, cómo se reparte el pozo, cómo suben las ciegas, eliminaciones, burbuja, pausa y cuentas, con los datos del torneo en curso.
+
 ## Celulares: vertical y horizontal
 
 La mesa se adapta al espacio disponible. En celular **vertical** el panel de acciones queda abajo; en **horizontal** la mesa ocupa la izquierda y las acciones una columna a la derecha. Durante tu turno, "Recargar" y "Abandonar" pasan al menú ⋯ para que los botones de juego entren sin desplazar la pantalla. Al girar el teléfono la mesa se redibuja sola.

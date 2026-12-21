@@ -9,7 +9,9 @@ const state = { user: null, avatarOptions: null };
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (n) => Number(n || 0).toLocaleString('es-AR');
 // Todas las cantidades del juego se muestran en Bs.
-const fmt = (n) => `Bs\u00a0${num(n)}`;
+let chipUnit = false; // true en una mesa de torneo: las pilas y apuestas son fichas, no Bs
+const bs = (n) => `Bs\u00a0${num(n)}`;
+const fmt = (n) => (chipUnit ? num(n) : bs(n));
 const blindsText = (t) => (!t ? '' : t.bigBlind ? `SB ${fmt(t.smallBlind)} / BB ${fmt(t.bigBlind)}` : t.smallBlind ? `Solo SB ${fmt(t.smallBlind)}` : 'Sin ciegas');
 const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + fmt(Math.abs(n));
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -138,6 +140,7 @@ async function route() {
   let m;
   if (path === '/' || path === '/mesas') return renderLobby();
   if (path === '/crear') return renderCreate();
+  if (path === '/torneo') return renderCreateTournament();
   if (path === '/historial') return renderHistory();
   if ((m = path.match(/^\/historial\/([\w-]+)$/))) return renderSession(m[1]);
   if (path === '/reglas') return renderRules();
@@ -340,6 +343,7 @@ async function renderLobby() {
       </div>
       <div class="row">
         <a class="btn primary" href="/crear" data-link>＋ Crear mesa</a>
+        <a class="btn trophy-btn" href="/torneo" data-link>🏆 Crear torneo</a>
         <button class="btn" id="join-btn">Unirse a una mesa</button>
         <button class="btn" id="avatar-btn">🎭 Mi personaje</button>
       </div>
@@ -366,7 +370,8 @@ async function renderLobby() {
     box.innerHTML = `<div class="table-list">${tables.map((t) => `
       <article class="table-item">
         <div class="row"><h3>${esc(t.name)}</h3><span class="spacer"></span>
-          ${t.status === 'closed' ? '<span class="badge closed">Cerrada</span>' : t.gameStarted ? '<span class="badge live">En juego</span>' : '<span class="badge">Esperando</span>'}
+          ${t.tournament ? '<span class="badge trophy">🏆 Torneo</span>' : ''}
+          ${t.status === 'closed' ? `<span class="badge closed">${t.tournament ? 'Terminado' : 'Cerrada'}</span>` : t.gameStarted ? '<span class="badge live">En juego</span>' : `<span class="badge">${t.tournament ? 'Inscripción abierta' : 'Esperando'}</span>`}
         </div>
         <div class="muted small">Código <span class="mono">${esc(t.code)}</span> · creada por ${t.isOwner ? 'vos' : esc(t.ownerName)}</div>
         <div class="small">Ciegas ${blindsText(t)} · Entrada ${fmt(t.startingStack)} · ${t.seated}/${t.maxPlayers} sentados</div>
@@ -499,6 +504,259 @@ function renderCreate() {
   });
 }
 
+// ------------------------------------------------------------------ torneo
+const PAYOUT_PRESETS = {
+  1: [[100]],
+  2: [[65, 35], [60, 40], [70, 30]],
+  3: [[50, 30, 20], [60, 30, 10], [45, 35, 20]],
+  4: [[40, 30, 20, 10], [50, 25, 15, 10], [45, 25, 18, 12]],
+  5: [[40, 25, 15, 12, 8], [35, 25, 18, 13, 9]],
+};
+const LADDER = [1, 1.5, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300, 400, 500, 600, 800, 1000];
+function niceNum(x) {
+  if (x < 10) return Math.max(1, Math.round(x));
+  const step = x < 50 ? 5 : x < 200 ? 10 : x < 500 ? 25 : x < 2000 ? 50 : x < 5000 ? 100 : x < 20000 ? 500 : 1000;
+  return Math.max(step, Math.round(x / step) * step);
+}
+/** Misma estructura de ciegas que usa el servidor. */
+function blindLevelsClient(cfg, count) {
+  const out = []; let prev = null;
+  for (let i = 0; i < Math.min(count, LADDER.length); i++) {
+    let sb; let bb;
+    if (cfg.blindMode === 'sb') {
+      sb = i === 0 ? cfg.smallBlind : niceNum(cfg.smallBlind * LADDER[i]); bb = 0;
+      if (prev && sb <= prev.sb) sb = niceNum(prev.sb * 1.25) > prev.sb ? niceNum(prev.sb * 1.25) : prev.sb + 1;
+    } else {
+      bb = i === 0 ? cfg.bigBlind : niceNum(cfg.bigBlind * LADDER[i]);
+      if (prev && bb <= prev.bb) bb = prev.bb + Math.max(1, Math.round(prev.bb * 0.25));
+      sb = i === 0 ? cfg.smallBlind : Math.max(1, Math.floor(bb / 2));
+    }
+    prev = { level: i + 1, sb, bb }; out.push(prev);
+  }
+  return out;
+}
+function prizeAmountsClient(pool, pcts) {
+  const a = pcts.map((p) => Math.floor((pool * p) / 100));
+  const rest = pool - a.reduce((x, y) => x + y, 0);
+  if (a.length) a[0] += rest;
+  return a;
+}
+const place = (n) => `${n}.º`;
+const blindLbl = (l) => (l.bb ? `${num(l.sb)} / ${num(l.bb)}` : `${num(l.sb)} (solo SB)`);
+const mmss = (ms) => { const t = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`; };
+
+function renderCreateTournament() {
+  shell('lobby', `
+    <section class="card-panel t-form" style="max-width:760px;margin:0 auto">
+      <h1>🏆 Crear torneo</h1>
+      <p class="muted small">Todos pagan la misma entrada en Bs, reciben las mismas fichas y juegan hasta que queda uno. Las ciegas suben solas cada tantos minutos y el pozo se reparte entre los mejores puestos.</p>
+      <form id="tf" novalidate>
+        <div class="t-step"><span class="t-n">1</span><h3>Datos del torneo</h3></div>
+        <div class="grid2">
+          <div><label for="tname">Nombre del torneo</label><input id="tname" type="text" maxlength="40" value="Torneo de ${esc(state.user.username)}"></div>
+          <div><label for="tmax">¿Cuántos jugadores como máximo?</label>
+            <select id="tmax">${[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<option ${n === 8 ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+        </div>
+
+        <div class="t-step"><span class="t-n">2</span><h3>Entrada y pozo</h3></div>
+        <div class="grid2">
+          <div><label for="tentry">¿Cuánto paga cada jugador para entrar? (Bs)</label><input id="tentry" type="number" inputmode="numeric" min="1" value="100"></div>
+          <div><label>Pozo de premios</label><div class="t-pool" id="tpool"></div></div>
+        </div>
+        <div class="hint">El pozo es la suma de todas las entradas. Si entran menos jugadores de los previstos, el pozo es menor y los premios se recalculan solos.</div>
+
+        <div class="t-step"><span class="t-n">3</span><h3>Fichas iniciales</h3></div>
+        <label for="tchips">¿Cuántas fichas recibe cada jugador?</label>
+        <div class="chips-row" id="tchips-q">${[1000, 1500, 3000, 5000].map((v) => `<button type="button" class="chip" data-chips="${v}">${num(v)}</button>`).join('')}
+          <input id="tchips" type="number" inputmode="numeric" min="1" value="1500" aria-label="Fichas iniciales"></div>
+        <div class="hint" id="tchips-hint"></div>
+
+        <div class="t-step"><span class="t-n">4</span><h3>Ciegas</h3></div>
+        <label>¿Cómo se juega?</label>
+        <div class="seg yesno" role="radiogroup" aria-label="Ciegas">
+          <button type="button" data-tb="both" class="active" aria-checked="true">Con SB y BB</button>
+          <button type="button" data-tb="sb" aria-checked="false">Solo SB</button>
+        </div>
+        <div class="grid2">
+          <div><label for="tsb">Small blind del primer nivel</label><input id="tsb" type="number" inputmode="numeric" min="1" value="10"></div>
+          <div id="tbb-box"><label for="tbb">Big blind del primer nivel</label><input id="tbb" type="number" inputmode="numeric" min="2" value="20">
+            <div class="hint">Lo habitual es el doble de la small blind.</div></div>
+        </div>
+        <label>¿Cada cuánto suben las ciegas?</label>
+        <div class="chips-row" id="tlevel-q">${[[5, 'Turbo'], [8, 'Rápido'], [10, 'Normal'], [15, 'Lento'], [20, 'Muy lento']].map(([m, l]) => `<button type="button" class="chip" data-lvl="${m}">${l} · ${m} min</button>`).join('')}
+          <input id="tlevel" type="number" inputmode="numeric" min="2" max="60" value="10" aria-label="Minutos por nivel"></div>
+        <details class="t-struct" open><summary>Ver la estructura de ciegas</summary><div id="tstruct"></div></details>
+
+        <div class="t-step"><span class="t-n">5</span><h3>Premios</h3></div>
+        <label>¿Cuántos jugadores cobran?</label>
+        <div class="seg" id="tpaid" role="radiogroup"></div>
+        <label>¿Cómo se reparte el pozo?</label>
+        <div class="t-payouts" id="tpay"></div>
+        <div id="tcustom" class="t-custom hidden"></div>
+
+        <div class="t-step"><span class="t-n">6</span><h3>Otras reglas</h3></div>
+        <div class="grid2">
+          <div><label>¿Bono por ganar con 7 y 2?</label>
+            <div class="seg yesno" role="radiogroup" aria-label="Bono 7 y 2">
+              <button type="button" data-t72="1" aria-checked="false">Sí</button>
+              <button type="button" data-t72="0" class="active" aria-checked="true">No</button>
+            </div>
+            <div class="hint">Si alguien gana una mano con 7 y 2, cada uno de los demás jugadores de esa mano le debe Bs 1 (va a las cuentas, no cambia las fichas).</div></div>
+          <div><label for="tturn">Tiempo para jugar cada turno (segundos)</label><input id="tturn" type="number" inputmode="numeric" min="10" max="300" value="30"></div>
+        </div>
+
+        <div class="t-summary" id="tsummary"></div>
+        <div id="err"></div>
+        <div class="row" style="margin-top:1em"><a class="btn ghost" href="/" data-link>Cancelar</a><span class="spacer"></span><button class="btn primary">Crear torneo</button></div>
+      </form>
+    </section>`);
+
+  const $ = (id) => document.getElementById(id);
+  let blindMode = 'both'; let bonus72 = false; let paid = 3; let presetIdx = 0; let custom = null;
+  const cfg = () => ({
+    name: $('tname').value, maxPlayers: Number($('tmax').value), entry: Number($('tentry').value),
+    startingChips: Number($('tchips').value), blindMode, smallBlind: Number($('tsb').value),
+    bigBlind: blindMode === 'both' ? Number($('tbb').value) : 0, levelMinutes: Number($('tlevel').value),
+    turnSeconds: Number($('tturn').value), bonus72, payouts: currentPayouts(),
+  });
+  function currentPayouts() { return presetIdx === 'custom' ? (custom || []) : PAYOUT_PRESETS[paid][presetIdx]; }
+
+  function update() {
+    const c = cfg();
+    const maxPaid = Math.max(1, Math.min(5, c.maxPlayers - 1));
+    if (paid > maxPaid) { paid = maxPaid; presetIdx = 0; custom = null; }
+    const pool = (c.entry > 0 ? c.entry : 0) * c.maxPlayers;
+    $('tpool').innerHTML = `<b>${bs(pool)}</b> <span class="muted small">(${c.maxPlayers} × ${bs(c.entry || 0)})</span>`;
+    // fichas
+    const unit = blindMode === 'both' ? c.bigBlind : c.smallBlind;
+    $('tchips-hint').textContent = unit > 0 ? `Cada jugador arranca con ${num(c.startingChips || 0)} fichas = ${Math.floor((c.startingChips || 0) / unit)} ${blindMode === 'both' ? 'big blinds' : 'small blinds'} del primer nivel (lo recomendable es entre 50 y 100).` : '';
+    document.querySelectorAll('[data-chips]').forEach((b) => b.classList.toggle('active', Number(b.dataset.chips) === c.startingChips));
+    document.querySelectorAll('[data-lvl]').forEach((b) => b.classList.toggle('active', Number(b.dataset.lvl) === c.levelMinutes));
+    $('tbb-box').classList.toggle('hidden', blindMode !== 'both');
+    // estructura de ciegas
+    if (c.smallBlind > 0 && (blindMode === 'sb' || c.bigBlind > c.smallBlind) && c.levelMinutes > 0) {
+      const lv = blindLevelsClient(c, 14);
+      $('tstruct').innerHTML = `<table class="t-table"><thead><tr><th>Nivel</th><th>Ciegas</th><th>Empieza</th><th class="num">Fichas iniciales en ciegas</th></tr></thead><tbody>
+        ${lv.map((l, i) => `<tr><td>${l.level}</td><td><b>${blindLbl(l)}</b></td><td>${i === 0 ? 'al empezar' : `a los ${fmtMin(i * c.levelMinutes)}`}</td><td class="num">${Math.floor((c.startingChips || 0) / (l.bb || l.sb))}</td></tr>`).join('')}
+      </tbody></table><div class="hint">Las ciegas nuevas rigen desde la mano siguiente al cambio de nivel. Después del nivel ${lv.length} siguen subiendo con el mismo ritmo.</div>`;
+    } else {
+      $('tstruct').innerHTML = '<p class="muted small">Completá las ciegas para ver la estructura.</p>';
+    }
+    // cuántos cobran
+    $('tpaid').innerHTML = [1, 2, 3, 4, 5].filter((n) => n <= maxPaid).map((n) => `<button type="button" data-paid="${n}" class="${n === paid ? 'active' : ''}">${n === 1 ? 'Solo el 1.º' : `Top ${n}`}</button>`).join('');
+    $('tpaid').style.gridTemplateColumns = `repeat(${Math.min(5, maxPaid)}, 1fr)`;
+    $('tpaid').querySelectorAll('[data-paid]').forEach((b) => b.addEventListener('click', () => { paid = Number(b.dataset.paid); presetIdx = 0; custom = null; update(); }));
+    // repartos con ejemplos en Bs
+    const cards = PAYOUT_PRESETS[paid].map((pcts, i) => {
+      const amts = prizeAmountsClient(pool, pcts);
+      return `<button type="button" class="t-pay ${presetIdx === i ? 'active' : ''}" data-preset="${i}">
+        <div class="t-pay-pct">${pcts.map((x) => `${x}%`).join(' / ')}${i === 0 ? ' <span class="badge">recomendado</span>' : ''}</div>
+        <div class="t-pay-ex">${amts.map((a, k) => `<span>${place(k + 1)} = <b>${bs(a)}</b></span>`).join('')}</div></button>`;
+    }).join('') + `<button type="button" class="t-pay ${presetIdx === 'custom' ? 'active' : ''}" data-preset="custom"><div class="t-pay-pct">Personalizado</div><div class="t-pay-ex"><span>Elegís el % de cada puesto</span></div></button>`;
+    $('tpay').innerHTML = cards;
+    $('tpay').querySelectorAll('[data-preset]').forEach((b) => b.addEventListener('click', () => {
+      presetIdx = b.dataset.preset === 'custom' ? 'custom' : Number(b.dataset.preset);
+      if (presetIdx === 'custom' && (!custom || custom.length !== paid)) custom = PAYOUT_PRESETS[paid][0].slice();
+      update();
+    }));
+    // personalizado
+    $('tcustom').classList.toggle('hidden', presetIdx !== 'custom');
+    if (presetIdx === 'custom') {
+      const sum = custom.reduce((a, b) => a + (Number(b) || 0), 0);
+      const amts = prizeAmountsClient(pool, custom.map((x) => Number(x) || 0));
+      $('tcustom').innerHTML = `<div class="t-custom-grid">${custom.map((v, k) => `<label>${place(k + 1)} <input type="number" inputmode="numeric" min="1" max="100" value="${v}" data-cpct="${k}"> % <span class="muted small">= ${bs(amts[k])}</span></label>`).join('')}</div>
+        <div class="${sum === 100 ? 'muted' : 'neg'} small">Suma: ${sum}% ${sum === 100 ? '✓' : '(tiene que dar 100%)'}</div>`;
+      $('tcustom').querySelectorAll('[data-cpct]').forEach((inp) => inp.addEventListener('change', () => { custom[Number(inp.dataset.cpct)] = Number(inp.value); update(); }));
+    }
+    // resumen
+    const pcts = currentPayouts();
+    const amts = prizeAmountsClient(pool, pcts.map((x) => Number(x) || 0));
+    $('tsummary').innerHTML = `<h3>Resumen</h3><ul>
+      <li><b>${c.maxPlayers}</b> jugadores como máximo · entrada <b>${bs(c.entry || 0)}</b> · pozo de hasta <b>${bs(pool)}</b></li>
+      <li>Cada uno arranca con <b>${num(c.startingChips || 0)}</b> fichas</li>
+      <li>Ciegas: ${blindMode === 'both' ? `<b>${num(c.smallBlind || 0)} / ${num(c.bigBlind || 0)}</b>` : `<b>solo SB ${num(c.smallBlind || 0)}</b>`} al empezar, suben cada <b>${c.levelMinutes || 0} min</b></li>
+      <li>Premios: ${amts.map((a, k) => `${place(k + 1)} <b>${bs(a)}</b>`).join(' · ')}</li>
+      <li>Bono 7 y 2: <b>${bonus72 ? 'sí (Bs 1 de cada jugador)' : 'no'}</b> · ${c.turnSeconds || 0} s por turno · sin recargas</li></ul>`;
+  }
+  function fmtMin(m) { return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`; }
+
+  document.querySelectorAll('[data-chips]').forEach((b) => b.addEventListener('click', () => { $('tchips').value = b.dataset.chips; update(); }));
+  document.querySelectorAll('[data-lvl]').forEach((b) => b.addEventListener('click', () => { $('tlevel').value = b.dataset.lvl; update(); }));
+  document.querySelectorAll('[data-tb]').forEach((b) => b.addEventListener('click', () => {
+    blindMode = b.dataset.tb;
+    document.querySelectorAll('[data-tb]').forEach((x) => { x.classList.toggle('active', x === b); x.setAttribute('aria-checked', String(x === b)); });
+    if (blindMode === 'sb' && Number($('tsb').value) >= 10) $('tsb').value = 10;
+    update();
+  }));
+  document.querySelectorAll('[data-t72]').forEach((b) => b.addEventListener('click', () => {
+    bonus72 = b.dataset.t72 === '1';
+    document.querySelectorAll('[data-t72]').forEach((x) => { x.classList.toggle('active', x === b); x.setAttribute('aria-checked', String(x === b)); });
+    update();
+  }));
+  let bbTouched = false;
+  $('tbb').addEventListener('input', () => { bbTouched = true; });
+  $('tsb').addEventListener('input', () => { if (!bbTouched && Number($('tsb').value) > 0) $('tbb').value = Number($('tsb').value) * 2; });
+  ['tname', 'tmax', 'tentry', 'tchips', 'tsb', 'tbb', 'tlevel', 'tturn'].forEach((id) => $(id).addEventListener('input', update));
+  update();
+
+  $('tf').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = $('err');
+    try {
+      const { table } = await api('POST', '/api/tournaments', cfg());
+      showInvite(table);
+    } catch (e2) { err.innerHTML = `<div class="form-error">${esc(e2.message)}</div>`; err.scrollIntoView({ block: 'center' }); }
+  });
+}
+
+/** Texto del manual (pestaña "Manual" del chat). Si la mesa es un torneo, incluye sus datos. */
+function manualHtml(stt) {
+  const tt = stt && stt.tournament;
+  const t = stt && stt.table && stt.table.tournament;
+  let mine = '';
+  if (tt && t) {
+    mine = `<div class="man-box"><h4>📋 Este torneo</h4><ul>
+      <li>Entrada: <b>${bs(tt.entry)}</b> por jugador. Pozo${tt.status === 'registro' ? ' por ahora' : ''}: <b>${bs(tt.pool)}</b> (${tt.entrants} jugadores).</li>
+      <li>Premios: ${tt.prizes.map((a, k) => `${place(k + 1)} <b>${bs(a)}</b> (${tt.payouts[k]}%)`).join(' · ')}.</li>
+      <li>Fichas iniciales: <b>${num(tt.startingChips)}</b>. Las ciegas suben cada <b>${tt.levelMinutes} minutos</b>.</li>
+      <li>Bono 7 y 2: <b>${tt.bonus72 ? 'sí' : 'no'}</b>.</li></ul>
+      <table class="t-table"><thead><tr><th>Nivel</th><th>Ciegas</th><th>Desde el minuto</th></tr></thead><tbody>
+      ${tt.levels.slice(0, 12).map((l, i) => `<tr class="${l.level === tt.level && tt.status === 'jugando' ? 'now' : ''}"><td>${l.level}</td><td>${blindLbl(l)}</td><td>${i * tt.levelMinutes}</td></tr>`).join('')}
+      </tbody></table></div>`;
+  }
+  return `<div class="manual">
+    <h3>📘 Manual del torneo</h3>
+    ${mine}
+    <h4>1. Cómo funciona</h4>
+    <p>Cada jugador paga la <b>entrada</b> en Bs y recibe la <b>misma cantidad de fichas</b>. Las fichas solo sirven dentro del torneo: no son Bs. Se juega Texas Hold'em No Limit normal hasta que <b>uno se queda con todas las fichas</b>.</p>
+    <h4>2. El pozo de premios</h4>
+    <p>El pozo es la suma de todas las entradas. Ejemplo: 8 jugadores × Bs 100 = <b>Bs 800</b>. Al empezar el torneo se fija con los jugadores que entraron de verdad.</p>
+    <h4>3. Cómo se reparte</h4>
+    <p>Cobran los mejores puestos según los porcentajes elegidos al crear el torneo. Con un pozo de Bs 800:</p>
+    <ul><li><b>50 / 30 / 20</b> → 1.º Bs 400 · 2.º Bs 240 · 3.º Bs 160</li>
+      <li><b>60 / 30 / 10</b> → 1.º Bs 480 · 2.º Bs 240 · 3.º Bs 80</li>
+      <li><b>65 / 35</b> → 1.º Bs 520 · 2.º Bs 280</li>
+      <li><b>Solo el ganador</b> → 1.º Bs 800</li></ul>
+    <p>Si el reparto no da exacto, los Bs que sobran por redondeo van al 1.º. Si entran menos jugadores de los previstos, cobran como máximo todos menos uno.</p>
+    <h4>4. Las ciegas suben</h4>
+    <p>El torneo tiene <b>niveles</b>. Cada nivel dura los minutos elegidos y al terminar las ciegas suben (por ejemplo 10/20 → 15/30 → 20/40 → 30/60…). La subida <b>rige desde la mano siguiente</b>, nunca a mitad de una mano. Arriba de la mesa se ve el nivel actual, cuánto falta y las próximas ciegas. Así el torneo no se hace eterno: cada vez cuesta más esperar.</p>
+    <p>Con <b>"Solo SB"</b>, solo la pone el jugador a la izquierda del dealer y es la que sube en cada nivel.</p>
+    <h4>5. Eliminación y puestos</h4>
+    <p>El que se queda sin fichas queda <b>eliminado</b> y se anota su puesto: el primero en caer es el último puesto. Si dos caen en la misma mano, queda mejor ubicado el que empezó la mano con más fichas. No hay recargas: una vez eliminado, no se vuelve a entrar.</p>
+    <p>La <b>burbuja</b> es el momento en que el próximo eliminado se va sin premio (por ejemplo, cuando quedan 4 y cobran 3). Se avisa en el chat.</p>
+    <h4>6. Abandonar o desconectarse</h4>
+    <p>Si alguien <b>abandona</b>, queda eliminado en ese momento. Si se <b>desconecta</b>, sigue en el torneo: cuando le toca, pasa si puede y si no se retira de la mano, y va pagando las ciegas. Puede volver a entrar con el link y seguir jugando con lo que le quede.</p>
+    <h4>7. Pausa</h4>
+    <p>El creador puede <b>pausar</b> el torneo: la mano en curso termina, no se reparten nuevas y el reloj de las ciegas se frena. Al reanudar sigue donde quedó.</p>
+    <h4>8. Bono 7 y 2 (si está activado)</h4>
+    <p>Si alguien gana una mano teniendo 7 y 2, cada uno de los demás jugadores de esa mano le debe <b>Bs 1</b>. No cambia las fichas: se suma en las cuentas finales.</p>
+    <h4>9. Al terminar</h4>
+    <p>Cuando queda uno, aparece el <b>podio</b> con los premios y las cuentas de <b>quién le paga a quién</b>: el resultado de cada uno es <b>premio + bono 7 y 2 − entrada</b>. Todo queda guardado en el historial de partidas.</p>
+    <h4>10. Otras herramientas</h4>
+    <p>El creador puede abrir una <b>votación para expulsar</b> a un jugador desde el chat (se decide con el 70%). En un torneo, el expulsado queda eliminado.</p>
+  </div>`;
+}
+
 function showInvite(table) {
   const link = inviteLink(table.code);
   shell('lobby', `
@@ -536,6 +794,7 @@ async function renderJoin(code) {
       <p class="muted">Podés consultar las sesiones en las que jugaste desde el historial.</p><a class="btn primary" href="/historial" data-link>Ver historial</a></div>`);
     return;
   }
+  if (t.tournament) return renderJoinTournament(code, t);
   const full = t.freeSeats === 0;
   shell('lobby', `
     <section class="card-panel" style="max-width:640px;margin:0 auto">
@@ -580,6 +839,41 @@ async function renderJoin(code) {
   });
 }
 
+function renderJoinTournament(code, t) {
+  const tt = t.tournament;
+  const seated = t.players.length;
+  const poolNow = tt.entry * Math.max(seated, 1);
+  const started = t.tournamentStatus && t.tournamentStatus !== 'registro';
+  const full = t.freeSeats === 0;
+  shell('lobby', `
+    <section class="card-panel" style="max-width:680px;margin:0 auto">
+      <h1>🏆 ${esc(t.name)}</h1>
+      <p class="muted">Torneo de ${esc(t.ownerName)} · código <span class="mono">${esc(t.code)}</span></p>
+      <dl class="info-list">
+        <dt>Entrada</dt><dd>${bs(tt.entry)} por jugador</dd>
+        <dt>Inscriptos</dt><dd>${seated} de ${tt.maxPlayers}${seated ? `: ${t.players.map((p) => esc(p.username)).join(', ')}` : ''}</dd>
+        <dt>Pozo</dt><dd>${bs(poolNow)} ahora · hasta ${bs(tt.estimatedPool)} si se llena</dd>
+        <dt>Premios (si se llena)</dt><dd>${tt.estimatedPrizes.map((a, k) => `${place(k + 1)} ${bs(a)}`).join(' · ')}</dd>
+        <dt>Fichas iniciales</dt><dd>${num(tt.startingChips)}</dd>
+        <dt>Ciegas</dt><dd>${blindLbl(tt.levels[0])} al empezar · suben cada ${tt.levelMinutes} min</dd>
+        <dt>Bono 7 y 2</dt><dd>${tt.bonus72 ? 'Sí (Bs 1 de cada jugador)' : 'No'}</dd>
+        <dt>Estado</dt><dd>${started ? 'El torneo ya empezó' : 'Inscripción abierta'}</dd>
+      </dl>
+      ${started || full ? `<div class="form-error">${started ? 'El torneo ya empezó: no se puede entrar, pero podés mirarlo.' : 'El torneo está completo.'}</div>
+        <div class="row" style="margin-top:1em"><button class="btn primary" id="watch">Mirar el torneo</button></div>` : `
+      <h2 style="margin-top:1.2em">${state.user.avatarSet ? 'Tu personaje' : 'Antes de entrar, armá tu personaje'}</h2>
+      <div id="join-avatar"></div>
+      <div class="row" style="margin-top:1em"><a class="btn ghost" href="/" data-link>Cancelar</a><span class="spacer"></span>
+        <button class="btn primary" id="tjoin">Entrar al torneo (entrada ${bs(tt.entry)})</button></div>`}
+    </section>`);
+  const ja = document.getElementById('join-avatar');
+  if (ja) avatarEditor(ja);
+  const w = document.getElementById('watch');
+  w && w.addEventListener('click', () => renderTable(code));
+  const j = document.getElementById('tjoin');
+  j && j.addEventListener('click', () => renderTable(code, { sitAmount: tt.startingChips }));
+}
+
 // ------------------------------------------------------------------ mesa
 function renderTable(code, opts = {}) {
   $app.innerHTML = `
@@ -595,11 +889,13 @@ function renderTable(code, opts = {}) {
       <button class="icon-btn wide-only" id="t-sound" title="Sonido">${sounds.enabled ? '🔊' : '🔇'}</button>
       <button class="icon-btn" id="t-menu" title="Más opciones">⋯</button>
     </div>
+    <div class="t-bar hidden" id="t-bar"></div>
     <div class="vote-banner hidden" id="vote-banner" role="status" aria-live="polite"></div>
     <div class="table-stage"><div class="table-area" id="area"><div class="felt"></div></div></div>
     <div class="action-panel" id="panel"></div>
     <aside class="chat-drawer hidden" id="chat" aria-label="Chat de la mesa">
-      <div class="chat-head"><b>Chat de la mesa</b><span class="spacer"></span><button class="icon-btn" id="chat-close" aria-label="Cerrar chat">✕</button></div>
+      <div class="chat-head"><div class="chat-tabs" role="tablist"><button type="button" class="active" data-ctab="chat" role="tab">💬 Chat</button><button type="button" data-ctab="manual" role="tab">📘 Manual</button></div><span class="spacer"></span><button class="icon-btn" id="chat-close" aria-label="Cerrar chat">✕</button></div>
+      <div class="chat-manual hidden" id="chat-manual"></div>
       <div class="chat-list" id="chat-list"><p class="muted small chat-empty">Todavía no hay mensajes. ¡Saludá a la mesa!</p></div>
       <div class="vote-admin hidden" id="vote-admin">
         <div class="vote-admin-title">🗳️ Votación para expulsar <span class="muted small">(solo el creador)</span></div>
@@ -678,7 +974,19 @@ function renderTable(code, opts = {}) {
     toast(m.message, 'err');
     if (m.accounts) modal(`${accountsHtml(m.accounts, 'Cuentas finales')}<div class="row"><a class="btn" href="/historial" data-link data-close>Ver historial</a><button class="btn primary" data-close>Cerrar</button></div>`);
   });
+  socket.on('table:tournament-end', (m) => {
+    closedByOwner = true;
+    if (m.accounts) {
+      saveLocalAccounts(m.accounts);
+      modal(`${accountsHtml(m.accounts, '🏆 Resultado del torneo')}<div class="row"><a class="btn" href="/historial" data-link data-close>Ver historial</a><button class="btn primary" data-close>Cerrar</button></div>`);
+      sounds.play('win');
+    }
+  });
   socket.on('table:event', (ev) => {
+    if (ev.kind === 'eliminated' && state.user && ev.userId === state.user.id) {
+      toast(`Quedaste eliminado en ${place(ev.place)} lugar. Podés seguir mirando el torneo.`, 'err');
+    }
+    if (ev.kind === 'level') sounds.play('turn');
     if (ev.kind === 'kicked' && state.user && ev.userId === state.user.id) {
       toast('Fuiste expulsado de la mesa por votación. Podés volver a sentarte cuando quieras.', 'err');
     }
@@ -691,6 +999,45 @@ function renderTable(code, opts = {}) {
     else if (ev.kind === 'show') { sounds.play('deal'); if (st && ev.seat !== st.mySeat) toast(`${ev.username} mostró sus cartas`); }
     else if (ev.kind === 'standup' && st && ev.reason === 'disconnect') toast(`${ev.username} perdió la conexión y dejó la mesa`);
   });
+
+  // ---------- torneo: barra de nivel, pozo y premios
+  let tbarKey = '';
+  function renderTBar() {
+    const bar = document.getElementById('t-bar');
+    const tt = st.tournament;
+    bar.classList.toggle('hidden', !tt);
+    if (!tt) return;
+    const key = JSON.stringify([tt, st.isOwner]);
+    if (key === tbarKey) return;
+    tbarKey = key;
+    let html;
+    if (tt.status === 'registro') {
+      html = `<span class="t-chip">🏆 Torneo · inscripción abierta</span><span>Inscriptos <b>${tt.entrants}</b></span><span>Entrada <b>${bs(tt.entry)}</b></span><span>Pozo <b>${bs(tt.pool)}</b></span><span>Fichas <b>${num(tt.startingChips)}</b></span><span>Ciegas <b>${blindLbl(tt.levels[0])}</b> · suben cada ${tt.levelMinutes} min</span>`;
+    } else if (tt.status === 'jugando') {
+      html = `<span class="t-chip">${tt.paused ? '⏸️ En pausa' : `🏆 Nivel ${tt.level}`}</span>
+        <span>Ciegas <b>${blindLbl(tt)}</b></span>
+        <span>${tt.next ? `Suben en <b data-level-ends="${tt.levelEndsAt || ''}" data-level-left="${tt.levelLeftMs}">${mmss(tt.levelLeftMs)}</b> a ${blindLbl(tt.next)}` : 'Último nivel'}</span>
+        <span>Quedan <b>${tt.alive}</b> de ${tt.entrants}</span>
+        <span>Pozo <b>${bs(tt.pool)}</b></span>
+        <span class="t-prizes">${tt.prizes.map((a, k) => `${place(k + 1)} ${bs(a)}`).join(' · ')}</span>
+        ${st.isOwner ? `<button type="button" class="btn small" id="t-pause">${tt.paused ? '▶️ Reanudar' : '⏸️ Pausar'}</button>` : ''}`;
+    } else {
+      html = `<span class="t-chip">🏁 Torneo ${tt.status === 'cancelado' ? 'cancelado' : 'terminado'}</span><span>Pozo <b>${bs(tt.pool)}</b></span>`;
+    }
+    bar.innerHTML = html;
+    const pb = document.getElementById('t-pause');
+    pb && pb.addEventListener('click', async () => {
+      const r = await call('table:pause', { paused: !tt.paused });
+      if (!r.ok) toast(r.error, 'err');
+    });
+    const man = document.getElementById('chat-manual');
+    if (man && !man.classList.contains('hidden')) man.innerHTML = manualHtml(st);
+  }
+  function tickLevel() {
+    const el = document.querySelector('[data-level-ends]');
+    if (!el || !el.dataset.levelEnds) return;
+    el.textContent = mmss(Number(el.dataset.levelEnds) - (Date.now() + clockOffset));
+  }
 
   // ---------- votación para expulsar
   let voteKey = '';
@@ -741,9 +1088,11 @@ function renderTable(code, opts = {}) {
     requestAnimationFrame(fitArea);
     if (!s) return;
     st = s;
+    chipUnit = !!s.table.tournament;
+    renderTBar();
     renderVote();
     clockOffset = s.serverTime - Date.now();
-    document.getElementById('t-title').textContent = `${s.table.name} · ${blindsText(s.table)}`;
+    document.getElementById('t-title').textContent = s.table.tournament ? `🏆 ${s.table.name}` : `${s.table.name} · ${blindsText(s.table)}`;
     const myTurn = s.hand && s.mySeat != null && s.hand.turnSeat === s.mySeat;
     if (myTurn && lastTurnSeat !== s.mySeat) { sounds.play('turn'); if (navigator.vibrate) navigator.vibrate(120); }
     lastTurnSeat = s.hand ? s.hand.turnSeat : null;
@@ -880,7 +1229,7 @@ function renderTable(code, opts = {}) {
       const p = seatPos(i, n, st.mySeat);
       const s = st.seats[i];
       if (!s) {
-        const canSit = st.mySeat == null && st.table.status === 'open';
+        const canSit = st.mySeat == null && st.table.status === 'open' && !(st.tournament && st.tournament.status !== 'registro');
         html += `<div class="empty-seat" style="left:${p.x}%;top:${p.y}%">${canSit ? `<button class="btn small" data-sit="${i}">Sentarse</button>` : '<span class="lbl">Libre</span>'}</div>`;
         continue;
       }
@@ -1034,6 +1383,15 @@ function renderTable(code, opts = {}) {
     if (await sendChat({ text })) inp.value = '';
   });
 
+  document.querySelectorAll('[data-ctab]').forEach((b) => b.addEventListener('click', () => {
+    const manual = b.dataset.ctab === 'manual';
+    document.querySelectorAll('[data-ctab]').forEach((x) => x.classList.toggle('active', x === b));
+    document.getElementById('chat').classList.toggle('show-manual', manual);
+    const man = document.getElementById('chat-manual');
+    man.classList.toggle('hidden', !manual);
+    if (manual) { man.innerHTML = manualHtml(st); man.scrollTop = 0; }
+  }));
+
   document.getElementById('vote-start').addEventListener('click', async () => {
     const sel = document.getElementById('vote-target');
     const name = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : '';
@@ -1046,6 +1404,7 @@ function renderTable(code, opts = {}) {
 
   function tickTimers() {
     tickVote();
+    tickLevel();
     const now = Date.now() + clockOffset;
     document.querySelectorAll('.timer[data-deadline]').forEach((el) => {
       const left = Math.max(0, Number(el.dataset.deadline) - now);
@@ -1074,12 +1433,17 @@ function renderTable(code, opts = {}) {
     if (key === actionKey) return;
     actionKey = key;
 
+    if (st.table.status !== 'open' && st.tournament) {
+      panel.innerHTML = '<div class="row"><b>El torneo terminó.</b><span class="spacer"></span><button class="btn" id="p-acc">Ver resultado</button><a class="btn primary" href="/historial" data-link>Ver historial</a></div>';
+      document.getElementById('p-acc').addEventListener('click', showAccounts);
+      return;
+    }
     if (st.table.status !== 'open') {
       panel.innerHTML = '<div class="row"><b>La mesa está cerrada.</b><span class="spacer"></span><a class="btn primary" href="/historial" data-link>Ver historial</a></div>';
       return;
     }
     if (!me) {
-      const free = st.seats.some((s) => !s);
+      const free = st.seats.some((s) => !s) && !(st.tournament && st.tournament.status !== 'registro');
       panel.innerHTML = `<div class="row"><span class="muted">Estás mirando la mesa.</span><span class="spacer"></span>
         ${free ? '<button class="btn primary" id="p-sit">Sentarme</button>' : '<span class="muted">La mesa está completa.</span>'}</div>`;
       const b = document.getElementById('p-sit');
@@ -1123,9 +1487,9 @@ function renderTable(code, opts = {}) {
     } else if (!st.gameStarted) {
       html += `<div class="actions">
         <button class="btn ${me.ready ? '' : 'green'}" id="p-ready">${me.ready ? 'Ya no estoy listo' : 'Estoy listo'}</button>
-        ${st.canStart ? '<button class="btn primary" id="p-start">Iniciar partida</button>' : ''}
+        ${st.canStart ? `<button class="btn primary" id="p-start">${st.tournament ? 'Iniciar torneo' : 'Iniciar partida'}</button>` : ''}
       </div>
-      <div class="facts">${st.isOwner ? 'Podés iniciar la partida cuando haya al menos dos jugadores listos.' : `Esperando que ${esc(st.table.ownerName)} inicie la partida.`}
+      <div class="facts">${st.isOwner ? `Podés iniciar ${st.tournament ? 'el torneo' : 'la partida'} cuando haya al menos dos jugadores listos.${st.tournament ? ' Al empezar se cierra la inscripción.' : ''}` : `Esperando que ${esc(st.table.ownerName)} inicie ${st.tournament ? 'el torneo' : 'la partida'}.`}
         Invitá amigos con el botón 🔗.</div>`;
     }
     panel.innerHTML = html;
@@ -1135,7 +1499,7 @@ function renderTable(code, opts = {}) {
 
   function extraButtons(me) {
     let b = '';
-    if (st.table.allowRebuy && me.stack + me.pendingRebuy < st.table.maxBuyin) b += '<button class="btn small" id="p-rebuy">Recargar</button>';
+    if (!st.tournament && st.table.allowRebuy && me.stack + me.pendingRebuy < st.table.maxBuyin) b += '<button class="btn small" id="p-rebuy">Recargar</button>';
     b += '<button class="btn small red" id="p-leave">Abandonar</button>';
     return b;
   }
@@ -1192,6 +1556,15 @@ function renderTable(code, opts = {}) {
 
   function sitModal(seat) {
     const t = st.table;
+    if (t.tournament) {
+      if (!st.tournament || st.tournament.status !== 'registro') { toast('El torneo ya empezó: no se puede entrar'); return; }
+      confirmDialog('¿Entrar al torneo?', `La entrada es de ${bs(t.tournament.entry)} y recibís ${num(t.tournament.startingChips)} fichas.`, 'Entrar al torneo', false).then(async (ok) => {
+        if (!ok) return;
+        const r = await call('table:sit', { amount: t.tournament.startingChips, seat, requestId: uid() });
+        if (!r.ok) toast(r.error, 'err'); else sounds.play('chips');
+      });
+      return;
+    }
     modal(`<h2>Sentarse a la mesa</h2>
       <form id="smf"><label for="sm-amt">¿Con cuántos Bs querés entrar?</label>
       <input id="sm-amt" type="number" inputmode="numeric" min="${t.minBuyin}" max="${t.maxBuyin}" value="${t.startingStack}">
@@ -1243,6 +1616,13 @@ function renderTable(code, opts = {}) {
 
   async function leaveTable() {
     const inHand = st.hand && st.seats[st.mySeat] && st.seats[st.mySeat].hasCards;
+    if (st.tournament && st.tournament.status === 'jugando') {
+      const okT = await confirmDialog('¿Abandonar el torneo?', 'Si abandonás quedás eliminado ahora mismo (no se recupera la entrada). Si solo querés salir un rato, usá "← Lobby": seguís en el torneo y podés volver con el link.', 'Abandonar el torneo');
+      if (!okT) return;
+      const rt = await call('table:leave');
+      if (!rt.ok) { toast(rt.error, 'err'); return; }
+      return;
+    }
     const ok = await confirmDialog('¿Abandonar la mesa?',
       `${inHand ? 'Estás jugando una mano: si te vas, te retirás de ella. ' : ''}Te vas a levantar con ${fmt(st.seats[st.mySeat].stack)}, que quedan registrados en el historial.`,
       'Abandonar la mesa');
@@ -1318,6 +1698,7 @@ function renderTable(code, opts = {}) {
 
   cleanup = () => {
     clearInterval(timerInt);
+    chipUnit = false;
     clearInterval(keepAlive);
     document.removeEventListener('visibilitychange', onVisible);
     window.removeEventListener('pageshow', onVisible);
@@ -1355,12 +1736,30 @@ function loadsText(p) {
   return [`Entró con ${fmt(p.initial)}`, ...p.reloads.map((r) => `+${fmt(r.amount)}`)].join(' → ');
 }
 
-function paymentsHtml(payments) {
+function paymentsHtml(payments, money = fmt) {
   if (!payments || !payments.length) return '<p class="muted">Nadie le debe nada a nadie.</p>';
-  return `<div class="pay-list">${payments.map((x) => `<div class="pay"><b>${esc(x.from)}</b> le paga a <b>${esc(x.to)}</b><span class="amt">${fmt(x.amount)}</span></div>`).join('')}</div>`;
+  return `<div class="pay-list">${payments.map((x) => `<div class="pay"><b>${esc(x.from)}</b> le paga a <b>${esc(x.to)}</b><span class="amt">${money(x.amount)}</span></div>`).join('')}</div>`;
+}
+
+function tournamentAccountsHtml(acc, title) {
+  const t = acc.tournament;
+  const done = t.status === 'terminado' || t.status === 'cancelado';
+  const medal = (p) => (p === 1 ? '🥇' : p === 2 ? '🥈' : p === 3 ? '🥉' : '');
+  const statusText = { registro: 'Inscripción abierta.', jugando: 'Torneo en curso: los premios se definen al final.', terminado: 'Torneo terminado.', cancelado: 'Torneo cancelado: no se reparten premios (solo cuentan los bonos 7 y 2).' }[t.status] || '';
+  return `<h2>${esc(title)}</h2>
+    <p class="muted small">${statusText} Pozo ${bs(t.pool)} · entrada ${bs(t.entry)} · ${t.entrants} jugadores.</p>
+    ${t.prizes && t.prizes.length ? `<div class="podium">${t.prizes.map((a, k) => { const pl = acc.players.find((x) => x.place === k + 1); return `<div class="pod p${k + 1}"><div class="pod-m">${medal(k + 1) || place(k + 1)}</div><div class="pod-n">${pl ? esc(pl.username) : '—'}</div><div class="pod-a">${bs(a)}</div></div>`; }).join('')}</div>` : ''}
+    ${done ? `<h3>Quién le paga a quién</h3>${paymentsHtml(acc.payments, bs)}` : ''}
+    <h3 style="margin-top:1em">Detalle por jugador</h3>
+    <div class="acc-cards">${acc.players.map((p) => `<div class="acc-card">
+      <div class="acc-head"><b>${p.place ? `${medal(p.place)} ${place(p.place)}` : ''} ${esc(p.username)}</b><span class="muted small mono">${esc(p.code)}</span><span class="spacer"></span>
+        ${done ? `<b class="${p.balance > 0 ? 'pos' : p.balance < 0 ? 'neg' : ''}">${p.balance > 0 ? '+' : p.balance < 0 ? '−' : ''}${bs(Math.abs(p.balance))}</b>` : ''}</div>
+      <div class="muted small">Entrada ${bs(p.entry)} · Premio ${bs(p.prize)}${p.bonusNet ? ` · Bono 7 y 2 ${p.bonusNet > 0 ? '+' : '−'}${bs(Math.abs(p.bonusNet))}` : ''}</div>
+    </div>`).join('')}</div>`;
 }
 
 function accountsHtml(acc, title) {
+  if (acc.tournament) return tournamentAccountsHtml(acc, title);
   const ended = !!acc.endedAt;
   return `<h2>${esc(title)}</h2>
     <p class="muted small">${ended ? 'Partida terminada.' : 'Partida en curso: los saldos son los de la última mano terminada.'}</p>
@@ -1399,7 +1798,7 @@ async function renderHistory() {
     box.innerHTML = `<div class="tablewrap"><table class="data"><thead><tr>
       <th>Mesa</th><th>Sesión</th><th>Inicio</th><th>Cierre</th><th class="num">Manos</th><th class="num">Jugadores</th><th></th></tr></thead><tbody>
       ${sessions.map((s) => `<tr><td><b>${esc(s.tableName)}</b><div class="muted small mono">${esc(s.tableCode)}</div></td>
-        <td class="mono small">${esc(s.id.slice(0, 8))}${s.local ? '<div class="muted small">guardada en este dispositivo</div>' : ''}</td>
+        <td class="mono small">${s.isTournament ? '<span class="badge trophy">🏆 Torneo</span><br>' : ''}${esc(s.id.slice(0, 8))}${s.local ? '<div class="muted small">guardada en este dispositivo</div>' : ''}</td>
         <td>${fmtDate(s.startedAt)}</td><td>${s.endedAt ? fmtDate(s.endedAt) : s.local ? '<span class="muted small">sin cierre registrado</span>' : '<span class="badge live">En curso</span>'}</td>
         <td class="num">${s.hands}</td><td class="num">${s.players}</td>
         <td><a class="btn small" href="/historial/${esc(s.id)}" data-link>Ver detalle</a></td></tr>`).join('')}
@@ -1427,6 +1826,20 @@ async function renderSession(id) {
       return;
     }
     shell('history', `<div class="card-panel empty"><h2>${esc(e.message)}</h2><a class="btn" href="/historial" data-link>Volver</a></div>`);
+    return;
+  }
+  if (s.tournament) {
+    shell('history', `<p><a href="/historial" data-link>← Historial de partidas</a></p>
+      <h1>🏆 ${esc(s.tableName)}</h1>
+      <div class="card-panel"><dl class="info-list">
+        <dt>Identificador</dt><dd class="mono small">${esc(s.id)}</dd>
+        <dt>Inicio</dt><dd>${fmtDate(s.startedAt)}</dd>
+        <dt>Cierre</dt><dd>${s.endedAt ? fmtDate(s.endedAt) : 'En curso'}</dd>
+        <dt>Fichas iniciales</dt><dd>${num(s.tournament.startingChips)}</dd>
+        <dt>Ciegas</dt><dd>suben cada ${s.tournament.levelMinutes} min</dd>
+        <dt>Manos jugadas</dt><dd>${s.hands.length}</dd>
+      </dl></div>
+      <div class="card-panel" style="margin-top:1em">${tournamentAccountsHtml({ ...s, sessionId: s.id }, 'Resultado')}</div>`);
     return;
   }
   const totals = s.players.reduce((a, p) => ({ loaded: a.loaded + p.totalLoaded, w: a.w + p.withdrawn, r: a.r + p.remaining, b: a.b + p.balance }), { loaded: 0, w: 0, r: 0, b: 0 });

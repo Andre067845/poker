@@ -6,6 +6,7 @@ const { Hand, GameError } = require('./engine/holdem');
 const { currentHand } = require('./engine/evaluator');
 const { parseAvatar } = require('./avatar');
 const { sessionAccounts } = require('./history');
+const T = require('./tournament');
 
 const LIMITS = {
   minPlayers: 2, maxPlayers: 9,
@@ -63,6 +64,17 @@ function publicTable(t) {
     blindMode: t.big_blind > 0 ? 'both' : t.small_blind > 0 ? 'sb' : 'none',
     bigBlind: t.big_blind, turnSeconds: t.turn_seconds, allowRebuy: !!t.allow_rebuy, bonus72: !!t.bonus72,
     maxBuyin: t.max_buyin, minBuyin: minBuyinFor(t), createdAt: t.created_at,
+    tournament: t.tourney ? tournamentPublic(JSON.parse(t.tourney)) : null,
+  };
+}
+
+function tournamentPublic(cfg) {
+  const est = cfg.entry * cfg.maxPlayers;
+  return {
+    ...cfg,
+    levels: T.blindLevels(cfg, 16),
+    estimatedPool: est,
+    estimatedPrizes: T.prizeAmounts(est, cfg.payouts),
   };
 }
 
@@ -90,10 +102,15 @@ class Room {
     this.chat = []; // últimos mensajes (en memoria)
     this.chatTimes = new Map(); // userId -> marcas de tiempo recientes (anti-spam)
     this.vote = null; // votación para expulsar en curso
+    this.tcfg = table.tourney ? JSON.parse(table.tourney) : null; // configuración del torneo (si es torneo)
+    this.ts = null; // estado del torneo de la sesión actual
+    this.levelTimer = null;
     this._restore();
   }
 
   get id() { return this.t.id; }
+  get isT() { return !!this.tcfg; }
+  get tPlaying() { return !!(this.ts && this.ts.status === 'jugando'); }
   get roomName() { return `t:${this.t.id}`; }
 
   // ------------------------------------------------------------------ persistencia
@@ -102,6 +119,10 @@ class Room {
     if (!s) return;
     this.session = s;
     this.dealerSeat = s.last_dealer_seat;
+    if (this.isT) {
+      this.ts = s.tourney_state ? JSON.parse(s.tourney_state) : this._newTState();
+      if (this.tPlaying && !this.ts.paused) { this.ts.runningSince = Date.now(); this._scheduleLevelTimer(); }
+    }
     const max = this.db.prepare('SELECT MAX(hand_number) AS n FROM hands WHERE session_id = ?').get(s.id);
     this.handNumber = max.n || 0;
     // Manos que quedaron abiertas por un reinicio del servidor: se anulan (las pilas guardadas son las previas).
@@ -131,17 +152,195 @@ class Room {
     this.handNumber = 0;
     this.dealerSeat = null;
     this.lastResult = null;
+    if (this.isT) { this.ts = this._newTState(); this._saveT(); }
     return this.session;
   }
 
   _endSession() {
     if (!this.session) return;
+    clearTimeout(this.levelTimer);
     this.db.prepare('UPDATE table_sessions SET ended_at = ? WHERE id = ? AND ended_at IS NULL').run(now(), this.session.id);
     this.session = null;
     this.handNumber = 0;
     this.lastResult = null;
     this.dealerSeat = null;
     clearTimeout(this.nextHandTimer);
+  }
+
+  // ------------------------------------------------------------------ torneo
+  _newTState() {
+    return {
+      status: 'registro', entrants: [], eliminated: [], bonus: [], paused: false, elapsedMs: 0, runningSince: null,
+      announcedLevel: 0, pool: 0, payouts: this.tcfg.payouts.slice(), prizes: [], startedAt: null, endedAt: null, results: null,
+    };
+  }
+
+  _saveT() {
+    if (!this.isT || !this.session || !this.ts) return;
+    const copy = { ...this.ts, elapsedMs: this._elapsed(), runningSince: this.ts.paused || !this.tPlaying ? null : Date.now() };
+    this.db.prepare('UPDATE table_sessions SET tourney_state = ? WHERE id = ?').run(JSON.stringify(copy), this.session.id);
+  }
+
+  /** Tiempo de juego del torneo (sin contar las pausas). */
+  _elapsed() {
+    const ts = this.ts;
+    if (!ts) return 0;
+    return ts.elapsedMs + (ts.runningSince && !ts.paused ? Date.now() - ts.runningSince : 0);
+  }
+
+  _levels() {
+    if (!this._levelCache) this._levelCache = T.blindLevels(this.tcfg);
+    return this._levelCache;
+  }
+
+  _levelIndex() {
+    const ms = this.tcfg.levelMinutes * 60000;
+    return Math.min(this._levels().length - 1, Math.floor(this._elapsed() / ms));
+  }
+
+  _levelEndsAt() {
+    const ms = this.tcfg.levelMinutes * 60000;
+    const idx = this._levelIndex();
+    if (idx >= this._levels().length - 1) return null;
+    return Date.now() + ((idx + 1) * ms - this._elapsed());
+  }
+
+  /** Avisa en el chat cuando sube el nivel (las ciegas nuevas rigen desde la próxima mano). */
+  _scheduleLevelTimer() {
+    clearTimeout(this.levelTimer);
+    if (!this.tPlaying || this.ts.paused) return;
+    const end = this._levelEndsAt();
+    if (end == null) return;
+    this.levelTimer = setTimeout(() => {
+      if (!this.tPlaying || this.ts.paused) return;
+      const l = this._levels()[this._levelIndex()];
+      this._systemChat(`⏫ Suben las ciegas: nivel ${l.level} · ${this._blindLabel(l)}. Rigen desde la próxima mano.`);
+      this.emitEvent({ kind: 'level', level: l.level });
+      this._saveT();
+      this._scheduleLevelTimer();
+      this.broadcast();
+    }, Math.max(200, end - Date.now() + 50));
+    this.levelTimer.unref?.();
+  }
+
+  _blindLabel(l) { return l.bb ? `${l.sb}/${l.bb}` : `solo SB ${l.sb}`; }
+
+  _aliveCount() { return this.seats.filter((x) => x && x.stack > 0 && !x.forfeit).length; }
+
+  /** Pausa o reanuda el torneo (solo el creador). La mano en curso termina normalmente. */
+  setPaused(user, paused) {
+    if (!this.isT) throw new UserError('Esta mesa no es un torneo');
+    if (user.id !== this.t.owner_id) throw new UserError('Solo el creador del torneo puede pausarlo');
+    if (!this.tPlaying) throw new UserError('El torneo no está en juego');
+    if (!!paused === this.ts.paused) return;
+    if (paused) {
+      this.ts.elapsedMs = this._elapsed();
+      this.ts.runningSince = null;
+      this.ts.paused = true;
+      clearTimeout(this.levelTimer);
+      clearTimeout(this.nextHandTimer);
+      this._systemChat('⏸️ El torneo está en pausa. El reloj de las ciegas se frena; la mano en curso termina normalmente.');
+    } else {
+      this.ts.paused = false;
+      this.ts.runningSince = Date.now();
+      this._scheduleLevelTimer();
+      this._systemChat('▶️ El torneo sigue.');
+      this._scheduleNextHand(800);
+    }
+    this._saveT();
+    this.broadcast();
+  }
+
+  /** Saca del torneo a los jugadores indicados (sin fichas o que abandonaron) y les asigna su puesto. */
+  _eliminate(list) {
+    // El que abandona queda peor ubicado (se fue primero); entre los que se quedan sin fichas en la misma
+    // mano, el que la empezó con menos fichas queda peor ubicado.
+    list.sort((a, b) => ((b.reason === 'abandono') - (a.reason === 'abandono')) || (a.startStack - b.startStack));
+    let place = this.ts.entrants.length - this.ts.eliminated.length;
+    for (const it of list) {
+      const s = this.seats[it.seat];
+      if (!s) continue;
+      const entry = { userId: s.userId, username: s.username, code: s.code, place, reason: it.reason, at: new Date().toISOString() };
+      this.ts.eliminated.push(entry);
+      this.db.prepare('UPDATE session_players SET stack = 0, seated = 0 WHERE session_id = ? AND user_id = ?').run(this.session.id, s.userId);
+      this.seats[it.seat] = null;
+      const prize = this._prizeFor(place);
+      this._systemChat(`❌ ${s.username} quedó eliminado en ${T.ordinal(place)} lugar${it.reason === 'abandono' ? ' (abandonó)' : ''}${prize ? ` y cobra ${'Bs ' + prize}` : ''}.`);
+      this.emitEvent({ kind: 'eliminated', userId: s.userId, username: s.username, place });
+      this._voteSeatGone(s.userId);
+      place--;
+    }
+    const alive = this._aliveCount();
+    const paid = this.ts.payouts.length;
+    if (alive <= 1) { this._finishTournament(); return; }
+    if (list.length && alive === paid + 1) this._systemChat(`🫧 ¡Burbuja! Quedan ${alive}: el próximo eliminado se va sin premio.`);
+    if (list.length && alive === paid && paid > 1) this._systemChat(`💰 ¡Todos los que quedan cobran! Quedan ${alive} jugadores.`);
+    this._saveT();
+  }
+
+  _prizeFor(place) { return this.ts.prizes[place - 1] || 0; }
+
+  _finishTournament() {
+    const winnerSeat = this.seats.findIndex((x) => x && x.stack > 0 && !x.forfeit);
+    const w = this.seats[winnerSeat] || null;
+    if (w) this.ts.eliminated.push({ userId: w.userId, username: w.username, code: w.code, place: 1, reason: 'ganador', at: new Date().toISOString() });
+    this.ts.status = 'terminado';
+    this.ts.elapsedMs = this._elapsed();
+    this.ts.runningSince = null;
+    this.ts.endedAt = new Date().toISOString();
+    clearTimeout(this.levelTimer);
+    clearTimeout(this.nextHandTimer);
+    this._saveT();
+    const podium = this.ts.prizes.map((amt, i) => {
+      const e = this.ts.eliminated.find((x) => x.place === i + 1);
+      return `${T.ordinal(i + 1)} ${e ? e.username : '—'} Bs ${amt}`;
+    }).join(' · ');
+    const champ = this.ts.eliminated.find((x) => x.place === 1);
+    this._systemChat(`🏆 ¡${champ ? champ.username : 'Nadie'} ganó el torneo! ${podium}`);
+    this.db.prepare('UPDATE session_players SET seated = 0 WHERE session_id = ?').run(this.session.id);
+    this.db.prepare("UPDATE poker_tables SET status = 'closed' WHERE id = ?").run(this.t.id);
+    this.t.status = 'closed';
+    const sid = this.session.id;
+    this.seats.fill(null);
+    this._endSession();
+    const accounts = sessionAccounts(this.db, sid);
+    this.io.to(this.roomName).emit('table:tournament-end', { accounts });
+  }
+
+  _tournamentView(userId) {
+    if (!this.isT) return null;
+    const ts = this.ts;
+    const status = ts ? ts.status : (this.t.status === 'closed' ? 'terminado' : 'registro');
+    const levels = this._levels();
+    const idx = ts && ts.status !== 'registro' ? this._levelIndex() : 0;
+    const me = ts ? ts.eliminated.find((e) => e.userId === userId) : null;
+    const seated = this.seats.filter(Boolean).length;
+    const entrants = ts && ts.status !== 'registro' ? ts.entrants.length : seated;
+    const pool = ts && ts.status !== 'registro' ? ts.pool : this.tcfg.entry * seated;
+    const payouts = ts && ts.status !== 'registro' ? ts.payouts : T.effectivePayouts(this.tcfg.payouts, Math.max(2, seated));
+    return {
+      status,
+      paused: !!(ts && ts.paused),
+      entry: this.tcfg.entry,
+      startingChips: this.tcfg.startingChips,
+      levelMinutes: this.tcfg.levelMinutes,
+      level: levels[idx].level,
+      sb: levels[idx].sb,
+      bb: levels[idx].bb,
+      next: levels[idx + 1] || null,
+      levelEndsAt: ts && ts.status === 'jugando' && !ts.paused ? this._levelEndsAt() : null,
+      levelLeftMs: ts && ts.status === 'jugando' ? (idx + 1) * this.tcfg.levelMinutes * 60000 - this._elapsed() : null,
+      alive: ts && ts.status === 'jugando' ? this._aliveCount() : seated,
+      entrants,
+      pool,
+      payouts,
+      prizes: ts && ts.status !== 'registro' ? ts.prizes : T.prizeAmounts(pool, payouts),
+      eliminated: ts ? ts.eliminated.map((e) => ({ username: e.username, place: e.place, reason: e.reason })) : [],
+      myPlace: me ? me.place : null,
+      bonus72: this.tcfg.bonus72,
+      blindMode: this.tcfg.blindMode,
+      levels: levels.slice(0, 16),
+    };
   }
 
   // ------------------------------------------------------------------ utilidades
@@ -155,6 +354,7 @@ class Room {
   }
 
   _graceExpired(seat) {
+    if (this.isT && this.ts && this.ts.status !== 'registro') return false;
     return seat.disconnectedAt && Date.now() - seat.disconnectedAt > this.cfg.graceMs;
   }
 
@@ -203,9 +403,13 @@ class Room {
     const key = `sit:${this.t.id}:${user.id}:${requestId}`;
     if (this.db.prepare('SELECT 1 FROM chip_ledger WHERE idempotency_key = ?').get(key)) return; // reintento: ya aplicado
     if (this.seatOf(user.id) >= 0) throw new UserError('Ya estás sentado en esta mesa');
+    if (this.isT) {
+      if (this.ts && this.ts.status !== 'registro') throw new UserError('El torneo ya empezó: no se puede entrar');
+      amount = this.tcfg.startingChips; // todos arrancan con las mismas fichas
+    }
     amount = Number(amount);
     const min = minBuyinFor(this.t);
-    if (!Number.isInteger(amount) || amount < min || amount > this.t.max_buyin) {
+    if (!this.isT && (!Number.isInteger(amount) || amount < min || amount > this.t.max_buyin)) {
       throw new UserError(`El importe debe ser un número entero entre Bs ${min} y Bs ${this.t.max_buyin}`);
     }
     let idx = Number.isInteger(seat) && seat >= 0 && seat < this.seats.length && !this.seats[seat] ? seat : this.seats.findIndex((s) => !s);
@@ -257,10 +461,29 @@ class Room {
     this.db.prepare('UPDATE table_sessions SET game_started = 1 WHERE id = ?').run(this.session.id);
     this.session.game_started = 1;
     for (const s of this.seats) if (s) s.ready = true;
+    if (this.isT) {
+      const ts = this.ts;
+      ts.entrants = this.seats.filter(Boolean).map((x) => x.userId);
+      ts.pool = this.tcfg.entry * ts.entrants.length;
+      ts.payouts = T.effectivePayouts(this.tcfg.payouts, ts.entrants.length);
+      ts.prizes = T.prizeAmounts(ts.pool, ts.payouts);
+      ts.status = 'jugando';
+      ts.startedAt = new Date().toISOString();
+      ts.elapsedMs = 0;
+      ts.runningSince = Date.now();
+      ts.announcedLevel = 1;
+      this._saveT();
+      const l = this._levels()[0];
+      this._systemChat(`🏁 ¡Empieza el torneo! ${ts.entrants.length} jugadores · pozo Bs ${ts.pool} · premios: ${ts.prizes.map((a, i) => `${T.ordinal(i + 1)} Bs ${a}`).join(', ')}. Nivel 1: ${this._blindLabel(l)}; las ciegas suben cada ${this.tcfg.levelMinutes} minutos.`);
+      if (ts.payouts.length !== this.tcfg.payouts.length) this._systemChat(`Como son ${ts.entrants.length}, cobran ${ts.payouts.length}.`);
+      if (ts.entrants.length === ts.payouts.length + 1) this._systemChat(`🫧 ¡Burbuja desde el arranque! Cobran ${ts.payouts.length} de ${ts.entrants.length}: el primer eliminado se va sin premio.`);
+      this._scheduleLevelTimer();
+    }
     this._startHand();
   }
 
   rebuy(user, { amount, requestId }) {
+    if (this.isT) throw new UserError('En el torneo no hay recargas');
     if (!this.t.allow_rebuy) throw new UserError('Esta mesa no permite recargas');
     const si = this.seatOf(user.id);
     if (si < 0) throw new UserError('No estás sentado');
@@ -304,6 +527,18 @@ class Room {
   leave(user) {
     const si = this.seatOf(user.id);
     if (si < 0) return;
+    if (this.tPlaying) {
+      // En el torneo, abandonar es quedar eliminado (se retira de la mano en curso).
+      const seat = this.seats[si];
+      seat.forfeit = true;
+      if (this._inHand(si)) {
+        if (!this.hand.player(si).folded) { this.hand.forceFold(si); this._afterHandProgress(); }
+      } else {
+        this._eliminate([{ seat: si, startStack: seat.stack, reason: 'abandono' }]);
+      }
+      this.broadcast();
+      return;
+    }
     if (this._inHand(si)) {
       // Sigue ocupando el asiento hasta que termine la mano; si todavía no se retiró, se retira ya.
       this.seats[si].leaving = true;
@@ -346,6 +581,13 @@ class Room {
         }
       }
     });
+    if (this.isT && this.ts && this.ts.status !== 'terminado') {
+      this.ts.status = 'cancelado';
+      this.ts.endedAt = new Date().toISOString();
+      clearTimeout(this.levelTimer);
+      this._saveT();
+      this._systemChat('🛑 El creador canceló el torneo. No se reparten premios.');
+    }
     const finalAccounts = this.session ? sessionAccounts(this.db, this.session.id) : null;
     if (this.vote) { clearTimeout(this.vote.timer); this.vote = null; }
     this.t.status = 'closed';
@@ -361,6 +603,7 @@ class Room {
   _scheduleNextHand(delay) {
     if (!this.session || !this.session.game_started || this.t.status !== 'open') return;
     if (this.hand && !this.hand.finished) return;
+    if (this.isT && (!this.tPlaying || this.ts.paused)) return;
     clearTimeout(this.nextHandTimer);
     this.nextHandTimer = setTimeout(() => {
       try { this._startHand(); } catch (e) { console.error('Error al iniciar mano', e); }
@@ -370,6 +613,7 @@ class Room {
   _startHand() {
     if (this.hand && !this.hand.finished) return;
     if (!this.session || !this.session.game_started) return;
+    if (this.isT && (!this.tPlaying || this.ts.paused)) return;
     clearTimeout(this.nextHandTimer);
     // limpiar asientos: quienes se van o superaron el período de gracia
     this.seats.forEach((s, i) => { if (s && (s.leaving || this._graceExpired(s))) this._standUp(i, s.leaving ? 'leave' : 'disconnect'); });
@@ -383,9 +627,15 @@ class Room {
     else dealer = eligible.find((i) => i > this.dealerSeat) ?? eligible[0];
     this.dealerSeat = dealer;
 
+    let sbNow = this.t.small_blind; let bbNow = this.t.big_blind;
+    if (this.isT) {
+      const l = this._levels()[this._levelIndex()];
+      sbNow = l.sb; bbNow = l.bb;
+      this.ts.announcedLevel = l.level;
+    }
     const hand = new Hand({
       players: eligible.map((i) => ({ seat: i, userId: this.seats[i].userId, stack: this.seats[i].stack })),
-      dealerSeat: dealer, smallBlind: this.t.small_blind, bigBlind: this.t.big_blind,
+      dealerSeat: dealer, smallBlind: sbNow, bigBlind: bbNow,
     });
     this.handNumber += 1;
     const startedAt = now();
@@ -457,12 +707,20 @@ class Room {
         const ranks = wp.hole.map((c) => c[0]).sort().join('');
         if (ranks !== '27') continue;
         let total = 0;
-        for (const p of h.players) {
-          if (p === wp) continue;
-          const amt = Math.min(1, p.stack);
-          p.stack -= amt; total += amt;
+        if (this.isT) {
+          // En el torneo las fichas no se tocan: cada uno de los demás le debe Bs 1 (va a las cuentas).
+          const from = h.players.filter((p) => p !== wp).map((p) => p.userId);
+          total = from.length;
+          const ws = this.seats[w.seat];
+          this.ts.bonus.push({ userId: wp.userId, username: ws ? ws.username : '—', amount: total, from });
+        } else {
+          for (const p of h.players) {
+            if (p === wp) continue;
+            const amt = Math.min(1, p.stack);
+            p.stack -= amt; total += amt;
+          }
+          wp.stack += total;
         }
-        wp.stack += total;
         if (total > 0) bonus.push({ seat: w.seat, amount: total, cards: wp.hole.slice() });
       }
     }
@@ -506,6 +764,19 @@ class Room {
     this.lastHoles = new Map(h.players.map((p) => [p.userId, p.hole.slice()]));
     this.hand = null;
     this.turnDeadline = null;
+    if (this.isT && this.tPlaying) {
+      // Eliminados: los que se quedaron sin fichas y los que abandonaron durante la mano.
+      const out = h.players
+        .filter((p) => this.seats[p.seat] && (p.stack === 0 || this.seats[p.seat].forfeit))
+        .map((p) => ({ seat: p.seat, startStack: p.startStack, reason: p.stack === 0 ? 'sin fichas' : 'abandono' }));
+      if (out.length) this._eliminate(out);
+      if (!this.tPlaying) { this.broadcast(); return; }
+      this._saveT();
+      this._scheduleNextHand(this.cfg.resultDelayMs);
+      this.pushAccounts();
+      this.broadcast();
+      return;
+    }
     // aplicar recargas y salidas entre manos
     this._applyPendingRebuys();
     this.seats.forEach((s, i) => { if (s && (s.leaving || this._graceExpired(s))) this._standUp(i, s.leaving ? 'leave' : 'disconnect'); });
@@ -755,6 +1026,7 @@ class Room {
       canStart: this.canStart(userId),
       mySeat: mySeat >= 0 ? mySeat : null,
       vote: this._voteView(userId),
+      tournament: this._tournamentView(userId),
       canShowCards: !!(!h && this.lastResult && mySeat >= 0 && this.lastHoles && this.lastHoles.has(userId) && !revealed.has(mySeat)),
       seats,
       hand,
@@ -774,6 +1046,7 @@ class Room {
       freeSeats: this.seats.filter((s) => !s).length,
       gameStarted: !!(this.session && this.session.game_started),
       handInProgress: !!(this.hand && !this.hand.finished),
+      tournamentStatus: this.isT ? (this.ts ? this.ts.status : (this.t.status === 'closed' ? 'terminado' : 'registro')) : null,
     };
   }
 }
@@ -836,7 +1109,7 @@ class TableManager {
 
   stop() {
     clearInterval(this._sweepTimer);
-    for (const r of this.rooms.values()) { clearTimeout(r.turnTimer); clearTimeout(r.nextHandTimer); if (r.vote) clearTimeout(r.vote.timer); }
+    for (const r of this.rooms.values()) { clearTimeout(r.turnTimer); clearTimeout(r.nextHandTimer); clearTimeout(r.levelTimer); if (r.vote) clearTimeout(r.vote.timer); }
   }
 
   room(tableId) {
@@ -873,6 +1146,27 @@ class TableManager {
       }
     }
     throw new Error('No se pudo generar el código de mesa');
+  }
+
+  createTournament(user, input) {
+    const cfg = T.validateTournament(input);
+    for (let i = 0; i < 20; i++) {
+      const code = randomCode(6);
+      try {
+        const id = this.db.tx(() => {
+          const r = this.db.prepare(`INSERT INTO poker_tables (code, name, owner_id, max_players, starting_stack, small_blind, big_blind,
+            turn_seconds, allow_rebuy, max_buyin, bonus72, tourney, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+            .run(code, cfg.name, user.id, cfg.maxPlayers, cfg.startingChips, cfg.smallBlind, cfg.bigBlind, cfg.turnSeconds, 0,
+              cfg.startingChips, cfg.bonus72 ? 1 : 0, JSON.stringify(cfg), now());
+          this.db.prepare('INSERT INTO table_members (table_id, user_id, joined_at) VALUES (?,?,?)').run(r.lastInsertRowid, user.id, now());
+          return r.lastInsertRowid;
+        });
+        return publicTable(this.db.prepare('SELECT * FROM poker_tables WHERE id = ?').get(id));
+      } catch (e) {
+        if (!/UNIQUE/.test(e.message)) throw e;
+      }
+    }
+    throw new Error('No se pudo generar el código del torneo');
   }
 
   lobby(user) {

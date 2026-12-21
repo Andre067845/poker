@@ -45,22 +45,70 @@ function sessionPlayers(db, sessionId, ended) {
   });
 }
 
+/**
+ * Cuentas de un torneo: cada jugador pagó la entrada, cobra su premio según el puesto
+ * y suma/resta los bonos 7-2 (Bs 1 de cada uno de los demás). Resultado = premio + bono − entrada.
+ */
+function tournamentInfo(db, s) {
+  if (!s.tourney) return null;
+  const cfg = JSON.parse(s.tourney);
+  const ts = s.tourney_state ? JSON.parse(s.tourney_state) : null;
+  const status = ts ? ts.status : 'registro';
+  const players = db.prepare(`SELECT sp.user_id, sp.first_joined_at, u.username, u.code
+    FROM session_players sp JOIN users u ON u.id = sp.user_id WHERE sp.session_id = ? ORDER BY sp.first_joined_at`).all(s.id);
+  const entrants = new Set(ts ? ts.entrants : []);
+  const elim = new Map((ts ? ts.eliminated : []).map((e) => [e.userId, e]));
+  const bonus = ts ? ts.bonus : [];
+  const rows = players.filter((p) => status === 'registro' || entrants.has(p.user_id)).map((p) => {
+    const paid = status === 'jugando' || status === 'terminado';
+    const entry = paid && entrants.has(p.user_id) ? cfg.entry : 0;
+    const e = elim.get(p.user_id);
+    const place = e ? e.place : null;
+    const prize = status === 'terminado' && place ? (ts.prizes[place - 1] || 0) : 0;
+    const bonusWon = bonus.filter((b) => b.userId === p.user_id).reduce((a, b) => a + b.amount, 0);
+    const bonusPaid = bonus.filter((b) => b.from.includes(p.user_id)).length;
+    const bonusNet = bonusWon - bonusPaid;
+    return {
+      username: p.username, code: p.code, place, prize, entry, bonusNet,
+      // campos compatibles con las cuentas de mesa normal
+      initial: entry, initialAt: p.first_joined_at, reloads: [], reloadCount: 0, totalLoaded: entry,
+      withdrawn: prize + Math.max(0, bonusNet), remaining: 0, finalAmount: prize + bonusNet,
+      balance: prize + bonusNet - entry, seated: false,
+    };
+  }).sort((a, b) => (a.place || 99) - (b.place || 99));
+  const done = status === 'terminado' || status === 'cancelado';
+  return {
+    tournament: {
+      status, entry: cfg.entry, pool: ts ? ts.pool : 0, prizes: ts ? ts.prizes : [], payouts: ts ? ts.payouts : cfg.payouts,
+      startingChips: cfg.startingChips, levelMinutes: cfg.levelMinutes, blindMode: cfg.blindMode,
+      entrants: ts ? ts.entrants.length : 0,
+    },
+    players: rows,
+    // Los pagos se calculan cuando el torneo terminó (o se canceló: solo cuentan los bonos 7-2).
+    payments: done ? settle(rows) : [],
+  };
+}
+
 function sessionAccounts(db, sessionId) {
-  const s = db.prepare(`SELECT s.*, t.name AS table_name, t.code AS table_code, t.small_blind, t.big_blind
+  const s = db.prepare(`SELECT s.*, t.name AS table_name, t.code AS table_code, t.small_blind, t.big_blind, t.tourney
     FROM table_sessions s JOIN poker_tables t ON t.id = s.table_id WHERE s.id = ?`).get(sessionId);
   if (!s) return null;
-  const players = sessionPlayers(db, s.id, !!s.ended_at);
   const hands = db.prepare('SELECT COUNT(*) AS n FROM hands WHERE session_id = ? AND ended_at IS NOT NULL').get(s.id).n;
-  return {
+  const base = {
     sessionId: s.id, tableName: s.table_name, tableCode: s.table_code, smallBlind: s.small_blind, bigBlind: s.big_blind,
-    startedAt: s.started_at, endedAt: s.ended_at, hands, players, payments: settle(players), savedAt: new Date().toISOString(),
+    startedAt: s.started_at, endedAt: s.ended_at, hands, savedAt: new Date().toISOString(),
   };
+  const t = tournamentInfo(db, s);
+  if (t) return { ...base, ...t };
+  const players = sessionPlayers(db, s.id, !!s.ended_at);
+  return { ...base, players, payments: settle(players), tournament: null };
 }
 
 function createHistory(db) {
   function listSessions(userId) {
     return db.prepare(`
       SELECT s.id, s.started_at AS startedAt, s.ended_at AS endedAt, t.name AS tableName, t.code AS tableCode,
+        (t.tourney IS NOT NULL) AS isTournament,
         (SELECT COUNT(*) FROM hands h WHERE h.session_id = s.id AND h.ended_at IS NOT NULL) AS hands,
         (SELECT COUNT(*) FROM session_players x WHERE x.session_id = s.id) AS players
       FROM table_sessions s
@@ -70,12 +118,13 @@ function createHistory(db) {
   }
 
   function sessionDetail(userId, sessionId) {
-    const s = db.prepare(`SELECT s.*, t.name AS table_name, t.code AS table_code, t.small_blind, t.big_blind
+    const s = db.prepare(`SELECT s.*, t.name AS table_name, t.code AS table_code, t.small_blind, t.big_blind, t.tourney
       FROM table_sessions s JOIN poker_tables t ON t.id = s.table_id WHERE s.id = ?`).get(String(sessionId));
     const isParticipant = s && db.prepare('SELECT 1 FROM session_players WHERE session_id = ? AND user_id = ?').get(s.id, userId);
     if (!s || !isParticipant) throw new UserError('No encontramos esa sesión o no participaste en ella', 404);
 
-    const rows = sessionPlayers(db, s.id, !!s.ended_at);
+    const t = tournamentInfo(db, s);
+    const rows = t ? t.players : sessionPlayers(db, s.id, !!s.ended_at);
 
     const hands = db.prepare('SELECT hand_number, started_at, ended_at, summary FROM hands WHERE session_id = ? ORDER BY hand_number').all(s.id)
       .map((h) => {
@@ -94,7 +143,7 @@ function createHistory(db) {
     return {
       id: s.id, tableName: s.table_name, tableCode: s.table_code,
       startedAt: s.started_at, endedAt: s.ended_at, smallBlind: s.small_blind, bigBlind: s.big_blind,
-      players: rows, payments: settle(rows), hands,
+      players: rows, payments: t ? t.payments : settle(rows), hands, tournament: t ? t.tournament : null,
     };
   }
 

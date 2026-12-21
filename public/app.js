@@ -922,7 +922,6 @@ function renderTable(code, opts = {}) {
   let lastHandNo = null;
   let lastBoardLen = 0;
   let lastResultAt = null;
-  const DEALER_POS = { x: 50, y: 23 };
   let chatOpen = false;
   let unread = 0;
   const chatIds = new Set();
@@ -978,8 +977,11 @@ function renderTable(code, opts = {}) {
     closedByOwner = true;
     if (m.accounts) {
       saveLocalAccounts(m.accounts);
+      // se deja ver la última mano (fichas al ganador) antes del podio
+      setTimeout(() => { if (!document.getElementById('area')) return;
       modal(`${accountsHtml(m.accounts, '🏆 Resultado del torneo')}<div class="row"><a class="btn" href="/historial" data-link data-close>Ver historial</a><button class="btn primary" data-close>Cerrar</button></div>`);
       sounds.play('win');
+      }, 2600);
     }
   });
   socket.on('table:event', (ev) => {
@@ -1101,15 +1103,39 @@ function renderTable(code, opts = {}) {
   }
 
   // ---------- dibujo de la mesa
+  // Modo de dibujo: mesa verde normal, o tapiz de torneo horizontal (tzh) o vertical (tzv).
+  function layoutMode() {
+    if (!st || !st.table.tournament) return 'normal';
+    const stage = document.querySelector('.table-stage');
+    if (!stage) return 'tzh';
+    const r = stage.getBoundingClientRect();
+    return r.width / Math.max(1, r.height) < 1.05 ? 'tzv' : 'tzh';
+  }
+  const TZ_RATIO = { tzh: 1600 / 767, tzv: 930 / 1500 };
+  // Geometría del tapiz dentro de la mesa: sx/sy = tamaño del tapiz / tamaño del área.
+  let tzGeom = { sx: 1, sy: 1, rx: 45, ry: 41 };
+  const TZ_SEAT = { tzh: { rx: 45, ry: 39 }, tzv: { rx: 42, ry: 44 } };
+  /** Punto en % del tapiz → punto en % del área de la mesa. */
+  const fp = (pt) => ({ x: 50 + (pt.x - 50) * tzGeom.sx, y: 50 + (pt.y - 50) * tzGeom.sy });
+  // Centros de las 5 cajas de cartas y de la franja POT dibujadas en el tapiz horizontal (en % del tapiz).
+  const TZ_CARDS_X = [34.80, 41.68, 48.58, 57.49, 65.43];
+  const TZ_CARDS_Y = 54.76;
+  const posFor = (mode) => {
+    if (mode === 'tzh') return { dealer: fp({ x: 23, y: 42 }), pile: fp({ x: 77, y: 50 }), muck: fp({ x: 50, y: 55 }) };
+    if (mode === 'tzv') return { dealer: fp({ x: 50, y: 19 }), pile: fp({ x: 50, y: 31 }), muck: fp({ x: 50, y: 45 }) };
+    return { dealer: { x: 50, y: 23 }, pile: { x: 50, y: 33.5 }, muck: { x: 50, y: 45 } };
+  };
+
   function seatPos(seatIdx, n, mySeat) {
     const anchor = mySeat == null ? 0 : mySeat;
     const k = ((seatIdx - anchor) % n + n) % n;
     const ang = Math.PI / 2 + (k * 2 * Math.PI) / n;
-    const narrow = window.matchMedia('(max-width: 700px) and (orientation: portrait)').matches;
-    const rx = narrow ? 39 : 44; const ry = narrow ? 44 : 38;
+    const mode = layoutMode();
+    const narrow = mode === 'tzv' || window.matchMedia('(max-width: 700px) and (orientation: portrait)').matches;
+    let rx = narrow ? 39 : 44; let ry = narrow ? 44 : 38;
+    if (mode !== 'normal') { rx = tzGeom.rx; ry = tzGeom.ry; }
     return { x: 50 + rx * Math.cos(ang), y: 50 + ry * Math.sin(ang), ang };
   }
-
   function lastActionText(a) {
     if (!a) return '';
     switch (a.type) {
@@ -1140,6 +1166,44 @@ function renderTable(code, opts = {}) {
     return txt;
   }
 
+  function betPos(p) {
+    if (layoutMode() !== 'tzh') return { x: 50 + (p.x - 50) * 0.6, y: 50 + (p.y - 50) * 0.56 };
+    // en el tapiz horizontal, los de arriba y abajo apuestan al costado para no tapar el POT ni las cartas
+    const side = Math.abs(p.x - 50) < 12 ? 8 : 0;
+    return { x: 50 + (p.x - 50) * 0.62 + side, y: 50 + (p.y - 50) * (side ? 0.8 : 0.74) };
+  }
+
+  // ---------- fichas: blancas, rojas, azules y negras según el monto
+    function chipUnitValue() {
+    if (st.tournament) return Math.max(1, st.tournament.bb || st.tournament.sb || 1);
+    return Math.max(1, st.table.bigBlind || st.table.smallBlind || 1);
+  }
+  function chipColors(amount, max = 24, seed = 1) {
+    const x = Math.max(0, amount) / chipUnitValue(); // monto en ciegas grandes
+    if (x <= 0) return [];
+    const n = Math.max(1, Math.min(max, Math.round(1.2 + 2.4 * Math.sqrt(x))));
+    const mix = x < 2 ? [['white', 0.6], ['red', 0.4]] : x < 8 ? [['white', 0.3], ['red', 0.45], ['blue', 0.25]]
+      : x < 30 ? [['white', 0.1], ['red', 0.35], ['blue', 0.4], ['black', 0.15]] : [['red', 0.15], ['blue', 0.35], ['black', 0.5]];
+    const R = rng(Math.round(amount) * 31 + seed);
+    const out = [];
+    for (let i = 0; i < n; i++) { let t = R(); const c = mix.find(([, w]) => (t -= w) < 0) || mix[mix.length - 1]; out.push(c[0]); }
+    const order = { black: 0, blue: 1, red: 2, white: 3 };
+    return out.sort((a, b) => order[a] - order[b]);
+  }
+  function rng(seed) { // números pseudoaleatorios repetibles (mulberry32)
+    let a = seed >>> 0;
+    return () => { a = (a + 0x6D2B79F5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  const chipI = (c, style = '', extra = '') => `<i class="pchip c-${c} ${extra}" style="${style}"></i>`;
+  function betStack(amount) {
+    const cols = chipColors(amount, 7);
+    return `<span class="bstack" style="--n:${cols.length}">${cols.map((c, i) => chipI(c, `bottom:${i * 3}px`)).join('')}</span>`;
+  }
+
+  // Pozo: las fichas se van sumando por mano; cada una tiene su lugar fijo (no salta al redibujar).
+  let pileHand = null; let pileColors = []; let pileDrawn = 0; let lastCollected = 0; let pileFadeFor = null;
+  let prevBets = new Map(); let prevHandKey = null;
+
   function fitArea() {
     const area = document.getElementById('area');
     const stage = area && area.parentElement;
@@ -1147,35 +1211,87 @@ function renderTable(code, opts = {}) {
     const r = stage.getBoundingClientRect();
     let w = Math.max(200, r.width - 16);
     let h = Math.max(200, r.height - 16);
+    const mode = layoutMode();
     // La mesa ocupa todo el espacio, pero sin deformarse demasiado.
     if (w / h > 1.9) w = h * 1.9;
     if (w / h < 0.62) h = w / 0.62;
     if (w > 1400) { h = h * (1400 / w); w = 1400; }
     area.style.width = `${w}px`;
     area.style.height = `${h}px`;
+    if (mode !== 'normal') {
+      // El tapiz no se deforma: entra entero en el área. Si sobra lugar, los jugadores se sientan alrededor.
+      const ratio = TZ_RATIO[mode];
+      let fw = w; let fh = h * (mode === 'tzv' ? 0.9 : h < 340 ? 0.72 : 0.92);
+      if (fw / fh > ratio) fw = fh * ratio; else fh = fw / ratio;
+      const sx = fw / w; const sy = fh / h; const base = TZ_SEAT[mode];
+      const out = (r, sc, cap) => Math.min(cap, r * sc + (1 - sc) * 40);
+      tzGeom = { sx, sy, rx: out(base.rx, sx, 45), ry: out(base.ry, sy, 44) };
+      area.style.setProperty('--fw', `${fw}px`);
+      area.style.setProperty('--fh', `${fh}px`);
+      area.style.setProperty('--tzc', `${Math.round(fw * 0.0572)}px`);
+    }
   }
 
-  /** Hace volar un elemento (carta o ficha) de un punto a otro de la mesa (en %). */
-  function fly(area, from, to, cls, delay = 0, dur = 450) {
+  /** Capas de la mesa: "main" se redibuja; "fx" guarda las animaciones para que no se corten. */
+  function layers(area) {
+    let main = area.querySelector(':scope > .tb-main');
+    let fx = area.querySelector(':scope > .tb-fx');
+    if (!main) {
+      area.innerHTML = '<div class="tb-main"></div><div class="tb-fx" aria-hidden="true"></div>';
+      main = area.querySelector('.tb-main'); fx = area.querySelector('.tb-fx');
+    }
+    return { main, fx };
+  }
+
+  /** Hace volar una carta o ficha de un punto a otro de la mesa (en %), con movimiento suave. */
+  function fly(fx, from, to, cls, delay = 0, dur = 450, rot = 0) {
     const el = document.createElement('div');
     el.className = `flyer ${cls}`;
     el.style.left = `${from.x}%`;
     el.style.top = `${from.y}%`;
     el.style.transitionDuration = `${dur}ms`;
+    el.style.setProperty('--rot', `${rot}deg`);
     el.style.opacity = '0';
-    area.appendChild(el);
+    fx.appendChild(el);
     setTimeout(() => {
       el.style.opacity = '1';
       el.style.left = `${to.x}%`;
       el.style.top = `${to.y}%`;
       el.classList.add('go');
     }, delay + 20);
-    setTimeout(() => el.remove(), delay + dur + 250);
+    setTimeout(() => { el.style.opacity = '0'; }, delay + dur + 40);
+    setTimeout(() => el.remove(), delay + dur + 320);
+  }
+  function flyChips(fx, from, to, colors, { delay = 0, spread = 1 } = {}) {
+    const r = Math.random;
+    colors.forEach((c, i) => {
+      const jitter = { x: to.x + (r() - 0.5) * 2.2 * spread, y: to.y + (r() - 0.5) * 2.2 * spread };
+      fly(fx, from, jitter, `fchip c-${c}`, delay + i * (55 + r() * 45), 380 + r() * 200, (r() - 0.5) * 140);
+    });
+  }
+
+  /** Lo que se va (cartas de la mano anterior, cartel) se desvanece en vez de desaparecer de golpe. */
+  function ghostOut(area, main, fx) {
+    const base = area.getBoundingClientRect();
+    main.querySelectorAll('.board .card, .tz-slot .card, .seat .hand-cards .card:not(.back), .result-banner, .tz-msg, .bonus-banner').forEach((el) => {
+      const r = el.getBoundingClientRect();
+      if (!r.width) return;
+      const g = el.cloneNode(true);
+      g.classList.add('ghost');
+      Object.assign(g.style, { position: 'absolute', left: `${r.left - base.left}px`, top: `${r.top - base.top}px`, width: `${r.width}px`, height: `${r.height}px`, margin: '0', animationDelay: '0ms' });
+      fx.appendChild(g);
+      setTimeout(() => g.remove(), 700);
+    });
   }
 
   function drawTable() {
     const area = document.getElementById('area');
     if (!area || !st) return;
+    const { main, fx } = layers(area);
+    fitArea(); // la geometría del tapiz depende del tamaño actual
+    const mode = layoutMode();
+    const P = posFor(mode);
+    area.classList.toggle('tz', mode !== 'normal');
     const n0 = st.table.maxPlayers;
     const hand0 = st.hand;
     const newHand = !!(hand0 && hand0.number !== lastHandNo);
@@ -1185,46 +1301,92 @@ function renderTable(code, opts = {}) {
     const n = st.table.maxPlayers;
     const h = st.hand;
     const lr = st.lastResult;
+    const resultIsNew = !!(lr && !h && lr.at !== lastResultAt);
     const winSeats = new Set(lr && !h ? lr.winners.map((w) => w.seat) : []);
     const bestCards = new Set();
     if (lr && !h) for (const s of lr.showdown) if (winSeats.has(s.seat)) (s.bestCards || []).forEach((c) => bestCards.add(c));
-    let html = '<div class="felt"></div>';
+    if (newHand && lastHandNo != null) ghostOut(area, main, fx);
 
-    // centro: tablero, botes y estado
+    let html = '';
+    let feltInner = '';
+
+    // ---- cartas comunitarias y bote
     const board = h ? h.board : lr ? lr.board : [];
-    let center = '<div class="board">';
-    for (let i = 0; i < 5; i++) {
-      if (!board[i]) { center += '<div class="slot"></div>'; continue; }
-      const myCore = h && h.myHand ? h.myHand.core : [];
-      const extra = bestCards.size && !bestCards.has(board[i]) ? 'dim' : bestCards.has(board[i]) ? 'win' : myCore.includes(board[i]) ? 'core' : '';
-      const anim = i >= boardFrom ? ` flip-in" style="animation-delay:${(i - boardFrom) * 160}ms` : '';
-      center += cardHtml(board[i], extra + anim);
-    }
-    center += '</div>';
-    if (h) {
-      const side = h.pots.length > 1 ? h.pots.map((p, i) => `<span class="pot">${i === 0 ? 'Principal' : `Secundario ${i}`}: ${fmt(p.amount)}</span>`).join('') : '';
-      center += `<div class="pots"><span class="pot"><span class="chip-ico">●</span> Bote: ${fmt(h.totalPot)}</span></div>`;
-      if (side) center += `<div class="pots">${side}</div>`;
-      center += `<div class="status-line">Mano #${h.number}<span class="street-lbl"> · ${({ preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River' })[h.street]}</span></div>`;
-    } else if (lr) {
-      center += `<div class="result-banner">${resultText(lr)}</div>`;
-      if (lr.bonus72 && lr.bonus72.length) center += lr.bonus72.map((b) => `<div class="bonus-banner">🎉 ${esc(b.username)} se lleva ${fmt(b.amount)} por ganar con 7 y 2</div>`).join('');
-      if (lr.shown && lr.shown.length) center += `<div class="status-line">👁 ${lr.shown.map((x) => `${esc(x.username)} mostró ${miniCards(x.cards)}`).join(' · ')}</div>`;
-      if (lr.pots.length > 1) center += `<div class="pots">${lr.pots.map((p, i) => `<span class="pot">${i === 0 ? 'Principal' : `Secundario ${i}`}: ${fmt(p.amount)} → ${p.winners.map((w) => esc(w.username)).join(', ')}</span>`).join('')}</div>`;
-      center += `<div class="status-line">${st.gameStarted ? 'La próxima mano empieza en unos segundos…' : ''}</div>`;
-    } else {
+    const myCore = h && h.myHand ? h.myHand.core : [];
+    const cardCls = (c) => (bestCards.size && !bestCards.has(c) ? 'dim' : bestCards.has(c) ? 'win' : myCore.includes(c) ? 'core' : '');
+    const flip = (i) => (i >= boardFrom ? ` flip-in" style="animation-delay:${(i - boardFrom) * 170}ms` : '');
+    const potTotal = h ? h.totalPot : lr ? lr.pots.reduce((a, p) => a + p.amount, 0) : 0;
+    const resultHtml = () => {
+      let x = `<div class="result-banner ${resultIsNew ? 'enter' : ''}">${resultText(lr)}</div>`;
+      if (lr.bonus72 && lr.bonus72.length) x += lr.bonus72.map((b) => `<div class="bonus-banner ${resultIsNew ? 'enter' : ''}">🎉 ${esc(b.username)} se lleva ${bs(b.amount)} por ganar con 7 y 2</div>`).join('');
+      if (lr.shown && lr.shown.length) x += `<div class="status-line">👁 ${lr.shown.map((s) => `${esc(s.username)} mostró ${miniCards(s.cards)}`).join(' · ')}</div>`;
+      if (lr.pots.length > 1) x += `<div class="pots">${lr.pots.map((p, i) => `<span class="pot">${i === 0 ? 'Principal' : `Secundario ${i}`}: ${fmt(p.amount)} → ${p.winners.map((w) => esc(w.username)).join(', ')}</span>`).join('')}</div>`;
+      x += `<div class="status-line">${st.gameStarted ? 'La próxima mano empieza en unos segundos…' : ''}</div>`;
+      return x;
+    };
+    const waitingText = () => {
       const seated = st.seats.filter(Boolean).length;
       const ready = st.seats.filter((s) => s && s.ready).length;
-      center += `<div class="status-line">${st.gameStarted ? 'Esperando que haya al menos dos jugadores con Bs…'
-        : `Esperando para empezar · ${seated} sentados · ${ready} listos`}</div>`;
+      return st.gameStarted ? (st.tournament && st.tournament.paused ? 'Torneo en pausa' : 'Esperando la próxima mano…')
+        : `Esperando para empezar · ${seated} sentados · ${ready} listos`;
+    };
+
+    if (mode === 'tzh') {
+      // cartas reales encima de las cajas dibujadas en el tapiz
+      for (let i = 0; i < 5; i++) {
+        if (board[i]) feltInner += `<div class="tz-slot" style="left:${TZ_CARDS_X[i]}%;top:${TZ_CARDS_Y}%">${cardHtml(board[i], cardCls(board[i]) + flip(i))}</div>`;
+      }
+      const side = h && h.pots.length > 1 ? `<span class="tz-side">${h.pots.slice(1).map((p, i) => `lateral ${i + 1}: ${fmt(p.amount)}`).join(' · ')}</span>` : '';
+      feltInner += `<div class="tz-pot"><span>POT</span>${potTotal ? `<b>${fmt(potTotal)}</b>` : ''}${side}</div>`;
+      if (!h) feltInner += `<div class="tz-msg">${lr ? resultHtml() : `<div class="status-line">${waitingText()}</div>`}</div>`;
+    } else {
+      let center = '<div class="board">';
+      for (let i = 0; i < 5; i++) center += board[i] ? cardHtml(board[i], cardCls(board[i]) + flip(i)) : '<div class="slot"></div>';
+      center += '</div>';
+      if (h) {
+        const side = h.pots.length > 1 ? h.pots.map((p, i) => `<span class="pot">${i === 0 ? 'Principal' : `Secundario ${i}`}: ${fmt(p.amount)}</span>`).join('') : '';
+        center += `<div class="pots"><span class="pot"><span class="chip-ico">●</span> Bote: ${fmt(h.totalPot)}</span></div>`;
+        if (side) center += `<div class="pots">${side}</div>`;
+        center += `<div class="status-line">Mano #${h.number}<span class="street-lbl"> · ${({ preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River' })[h.street]}</span></div>`;
+      } else if (lr) {
+        center += resultHtml();
+      } else {
+        center += `<div class="status-line">${waitingText()}</div>`;
+      }
+      html += `<div class="center">${center}</div>`;
     }
-    html += `<div class="center">${center}</div>`;
-    html += `<div class="dealer-fig" style="left:${DEALER_POS.x}%;top:${DEALER_POS.y}%" aria-label="Crupier">
+    html = (mode === 'normal' ? '<div class="felt"></div>' : `<div class="felt tzfelt ${mode}">${feltInner}</div>`) + html;
+    html += `<div class="dealer-fig" style="left:${P.dealer.x}%;top:${P.dealer.y}%" aria-label="Crupier">
       ${avatarSvg(DEALER)}${handsHtml(DEALER, '', dealing ? 'dealing' : '')}<div class="dealer-tag">Crupier</div></div>`;
 
-    // asientos
+    // ---- pozo de fichas tiradas
+    const handKey = h ? h.number : lr ? lr.handNumber : null;
+    if (handKey !== pileHand) { pileHand = handKey; pileColors = []; pileDrawn = 0; lastCollected = 0; }
+    const collected = h ? h.pots.reduce((a, p) => a + p.amount, 0) : lr ? potTotal : 0;
+    let collectedNow = false;
+    if (handKey != null && collected > lastCollected) {
+      pileColors = pileColors.concat(chipColors(collected - lastCollected, 14, pileColors.length + 7)).slice(0, 34);
+      lastCollected = collected;
+      collectedNow = true;
+    }
+    const showPile = handKey != null && pileColors.length && !(lr && !h && pileFadeFor === lr.at && !resultIsNew);
+    if (showPile) {
+      const R = rng(handKey * 7919 + 13);
+      const chips = pileColors.map((c, i) => {
+        const ang = R() * Math.PI * 2;
+        const dist = (R() * 0.7 + 0.3) * (6 + Math.sqrt(i) * 6.5);
+        const x = Math.cos(ang) * dist * 1.5;
+        const y = Math.sin(ang) * dist * 0.75;
+        const isNew = i >= pileDrawn;
+        return chipI(c, `left:${x.toFixed(1)}px;top:${y.toFixed(1)}px;--rot:${Math.round(R() * 360)}deg;animation-delay:${isNew ? 380 + (i - pileDrawn) * 45 : 0}ms`, isNew ? 'drop' : '');
+      }).join('');
+      html += `<div class="pile ${lr && !h ? 'to-winner' : ''}" style="left:${P.pile.x}%;top:${P.pile.y}%">${chips}</div>`;
+    }
+
+    // ---- asientos
     const dealer = st.dealerSeat;
     const now = Date.now() + clockOffset;
+    const curBets = new Map();
     for (let i = 0; i < n; i++) {
       const p = seatPos(i, n, st.mySeat);
       const s = st.seats[i];
@@ -1235,7 +1397,7 @@ function renderTable(code, opts = {}) {
       }
       const isTurn = h && h.turnSeat === i;
       const me = i === st.mySeat;
-      const cls = ['seat', isTurn ? 'turn' : '', me ? 'me' : '', s.folded ? 'folded' : ''].join(' ');
+      const cls = ['seat', isTurn ? 'turn' : '', me ? 'me' : '', s.folded ? 'folded' : '', winSeats.has(i) && resultIsNew ? 'winner' : ''].join(' ');
       let inner = '';
       if (s.cards && (!me || !h || s.hasCards)) inner = s.cards.map((c) => cardHtml(c, bestCards.has(c) ? 'win' : '')).join('');
       else if (s.hasCards) inner = `${cardHtml(null)}${cardHtml(null)}`;
@@ -1253,7 +1415,7 @@ function renderTable(code, opts = {}) {
       if (s.waiting) sub = 'Espera la próxima mano';
       else if (!h && winSeats.has(i)) { const w = lr.winners.find((x) => x.seat === i); sub = `Ganó ${fmt(w.amount)}`; subCls = 'hl'; }
       else if (!h && !st.gameStarted) sub = s.ready ? '✓ Listo' : 'No está listo';
-      else if (!h && s.stack === 0) sub = 'Sin Bs';
+      else if (!h && s.stack === 0) sub = st.tournament ? 'Sin fichas' : 'Sin Bs';
       if (s.leaving) sub = 'Se va al terminar la mano';
       let timer = '';
       if (isTurn && h.deadline) {
@@ -1276,40 +1438,56 @@ function renderTable(code, opts = {}) {
           ${timer}
         </div>
       </div>`;
-      if (s.bet > 0) {
-        const bx = 50 + (p.x - 50) * 0.58; const by = 50 + (p.y - 50) * 0.55;
-        html += `<div class="bet" style="left:${bx}%;top:${by}%">${fmt(s.bet)}</div>`;
+      if (h && s.bet > 0) {
+        curBets.set(i, s.bet);
+        const bp = betPos(p);
+        const changed = prevHandKey !== handKey || prevBets.get(i) !== s.bet;
+        html += `<div class="bet ${changed ? 'bet-in' : ''}" style="left:${bp.x}%;top:${bp.y}%">${betStack(s.bet)}<span class="bamt">${fmt(s.bet)}</span></div>`;
       }
     }
-    area.innerHTML = html;
-    area.querySelectorAll('[data-sit]').forEach((b) => b.addEventListener('click', () => sitModal(Number(b.dataset.sit))));
+    main.innerHTML = html;
+    main.querySelectorAll('[data-sit]').forEach((b) => b.addEventListener('click', () => sitModal(Number(b.dataset.sit))));
 
-    // reparto: el crupier tira dos cartas a cada jugador
+    // ---- animaciones (en la capa fx, que no se borra al redibujar)
     if (newHand && h) {
       h.dealOrder.forEach((seat, k) => {
         const p = seatPos(seat, n0, st.mySeat);
-        for (let r = 0; r < 2; r++) fly(area, DEALER_POS, { x: p.x, y: p.y - 4 }, 'fly-card', (r * h.dealOrder.length + k) * 90, 380);
+        for (let r = 0; r < 2; r++) fly(fx, P.dealer, { x: p.x, y: p.y - 4 }, 'fly-card', (r * h.dealOrder.length + k) * 90, 380, 170 + Math.random() * 40);
       });
     }
-    // fichas a la mesa al apostar; cartas al centro al retirarse
     for (const [seat, type] of pendingAnims) {
       const p = seatPos(seat, n0, st.mySeat);
       if (type === 'fold') {
-        fly(area, p, { x: 50, y: 42 }, 'fly-card', 0, 420);
-        fly(area, p, { x: 51, y: 43 }, 'fly-card', 60, 420);
-      } else if (type !== 'check') {
-        const to = { x: 50 + (p.x - 50) * 0.58, y: 50 + (p.y - 50) * 0.55 };
-        for (let c = 0; c < 3; c++) fly(area, p, to, 'fly-chip', c * 70, 380);
+        fly(fx, p, { x: P.muck.x - 0.6, y: P.muck.y }, 'fly-card', 0, 440, 160);
+        fly(fx, p, { x: P.muck.x + 0.6, y: P.muck.y + 0.6 }, 'fly-card', 70, 440, 220);
+      } else if (type !== 'check' && h) {
+        const added = (curBets.get(seat) || 0) - (prevHandKey === handKey ? (prevBets.get(seat) || 0) : 0);
+        const cols = chipColors(Math.max(added, 1), 5);
+        flyChips(fx, { x: p.x, y: p.y + 2 }, betPos(p), cols.length ? cols : ['white'], { spread: 0.6 });
       }
     }
     pendingAnims.clear();
-    // el bote va al ganador
-    if (lr && !h && lr.at !== lastResultAt) {
-      for (const w of lr.winners) {
-        const p = seatPos(w.seat, n0, st.mySeat);
-        for (let c = 0; c < 5; c++) fly(area, { x: 50, y: 52 }, p, 'fly-chip', 250 + c * 80, 520);
+    // fin de la ronda: las apuestas se juntan en el pozo
+    if (collectedNow && prevHandKey === handKey) {
+      for (const [seat, amount] of prevBets) {
+        if ((curBets.get(seat) || 0) >= amount) continue;
+        const bp = betPos(seatPos(seat, n0, st.mySeat));
+        flyChips(fx, bp, P.pile, chipColors(amount, 4), { spread: 2.5 });
       }
     }
+    // el pozo va al ganador
+    if (resultIsNew) {
+      pileFadeFor = lr.at;
+      const cols = pileColors.length ? pileColors : chipColors(potTotal, 12);
+      lr.winners.forEach((w, wi) => {
+        const p = seatPos(w.seat, n0, st.mySeat);
+        const share = cols.filter((_, i) => i % lr.winners.length === wi).slice(0, 10);
+        flyChips(fx, P.pile, { x: p.x, y: p.y + 3 }, share.length ? share : ['red'], { delay: 900, spread: 1.4 });
+      });
+    }
+    pileDrawn = showPile ? pileColors.length : pileDrawn;
+    prevBets = curBets;
+    prevHandKey = handKey;
     lastResultAt = lr ? lr.at : lastResultAt;
     if (hand0) { lastHandNo = hand0.number; lastBoardLen = boardNow; }
   }

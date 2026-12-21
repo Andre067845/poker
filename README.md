@@ -154,6 +154,10 @@ Desde el lobby, **"🏆 Crear torneo"** abre un formulario paso a paso:
 
 Durante el torneo, una barra arriba de la mesa muestra el nivel, las ciegas, cuánto falta para que suban, las próximas ciegas, cuántos quedan, el pozo y los premios. El creador puede **pausar** (se frena el reloj). Las ciegas nuevas rigen desde la mano siguiente al cambio de nivel. No hay recargas; quien se queda sin fichas queda eliminado con su puesto, quien abandona queda eliminado, y quien se desconecta sigue en el torneo (se le pasa o retira solo). Se avisa la burbuja. Cuando queda uno aparece el **podio** y las cuentas: resultado = premio + bono 7 y 2 − entrada, con quién le paga a quién. Si entran menos jugadores de los previstos, el pozo es menor y cobran como máximo todos menos uno. Si el creador cierra la mesa a mitad de torneo, se cancela sin premios.
 
+**Mesa de torneo:** los torneos se juegan sobre un tapiz negro y dorado con el logo de wakapoker (`public/mesas/`). En computadora y en el celular acostado se usa la versión horizontal, con las cartas comunitarias sobre las cajas dibujadas y el bote en la franja "POT". En el celular parado se usa una versión vertical del mismo tapiz. Las mesas normales siguen siendo verdes.
+
+**Fichas:** las apuestas se ven como pilas de fichas blancas, rojas, azules y negras (más fichas y más oscuras cuanto mayor es el monto). Al terminar cada ronda de apuestas las fichas se tiran al pozo y al final de la mano vuelan al ganador. Las cartas de la mano anterior y los carteles se desvanecen en lugar de desaparecer de golpe, y el podio del torneo aparece unos segundos después de la última mano.
+
 En el chat hay una pestaña **"📘 Manual"** que explica cómo funciona el torneo, cómo se reparte el pozo, cómo suben las ciegas, eliminaciones, burbuja, pausa y cuentas, con los datos del torneo en curso.
 
 ## Celulares: vertical y horizontal

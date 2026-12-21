@@ -642,3 +642,82 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
   .table-page { grid-template-rows: auto auto auto minmax(0, 1fr); }
   .table-stage, .action-panel { grid-row: 4; }
 }
+
+/* ===== capas de la mesa ===== */
+.tb-main, .tb-fx { position: absolute; inset: 0; }
+.tb-fx { pointer-events: none; z-index: 9; }
+.tb-main > .felt { z-index: 0; }
+
+/* ===== tapiz de torneo ===== */
+.felt.tzfelt { inset: auto; left: 50%; top: 50%; width: var(--fw, 100%); height: var(--fh, 100%); transform: translate(-50%, -50%); border: 0; border-radius: 0; box-shadow: none; background: center / 100% 100% no-repeat; filter: drop-shadow(0 12px 30px rgba(0,0,0,.6)); }
+.felt.tzfelt::after { display: none; }
+.felt.tzfelt.tzh { background-image: url('/mesas/torneo-h.webp'); }
+.felt.tzfelt.tzv { background-image: url('/mesas/torneo-v.webp'); }
+.table-area.tz .center { width: 64%; }
+.table-area.tz .slot { border-color: rgba(212,169,111,.45); border-style: solid; border-width: 1.5px; }
+.tz-slot { position: absolute; transform: translate(-50%, -50%); z-index: 2; }
+.tz-slot .card { --card-w: var(--tzc, 46px); }
+.tz-pot { position: absolute; left: 50%; top: 70.3%; transform: translate(-50%, -50%); width: 29.6%; height: 5.4%; border-radius: 999px; background: #0e0e0e;
+  display: flex; align-items: center; justify-content: center; gap: .6em; z-index: 2; font-family: Georgia, 'Times New Roman', serif; color: #d9b77a; letter-spacing: .18em; font-size: clamp(.62rem, 1.3vw, 1rem); white-space: nowrap; }
+.tz-pot b { letter-spacing: .04em; color: #f3d9a4; font-family: inherit; }
+.tz-pot .tz-side { letter-spacing: 0; font-size: .75em; color: #b89a66; }
+.tz-msg { position: absolute; left: 50%; top: 31%; transform: translate(-50%, -50%); width: 56%; display: grid; gap: 5px; justify-items: center; z-index: 4; }
+.table-area.tz .result-banner { background: rgba(8,8,8,.88); border-color: #c9a45f; }
+.table-area.tz .seat-box { background: rgba(8, 8, 8, .9); border-color: #4a3d26; }
+.table-area.tz .seat.turn .seat-box { border-color: #e2bf72; box-shadow: 0 0 0 3px rgba(226,191,114,.3); }
+.table-area.tz .seat.me .seat-box { border-color: #b8945a; }
+.table-area.tz .empty-seat .lbl { border-color: rgba(212,169,111,.3); color: rgba(212,169,111,.55); }
+.table-area.tz .dealer-tag { background: rgba(0,0,0,.6); color: #d9b77a; }
+
+/* ===== fichas ===== */
+.pchip, .fchip { --c: #e9e6df; --e: #2f6bd6; display: block; width: 19px; height: 19px; border-radius: 50%;
+  background:
+    radial-gradient(circle, var(--c) 0 38%, rgba(0,0,0,.18) 39% 41%, transparent 42%),
+    repeating-conic-gradient(var(--c) 0 22.5deg, var(--e) 22.5deg 45deg);
+  border: 1px solid rgba(0,0,0,.55); box-shadow: 0 1.5px 2px rgba(0,0,0,.55), inset 0 0 0 2px var(--c); }
+.c-white { --c: #eeebe4; --e: #3f78d6; }
+.c-red { --c: #c8302c; --e: #f3ece2; }
+.c-blue { --c: #2357b5; --e: #f3ece2; }
+.c-black { --c: #1b1b1d; --e: #d9b77a; }
+.bet { background: none; padding: 0; display: flex; align-items: flex-end; gap: 4px; border-radius: 0; }
+.bet::before { display: none; }
+.bstack { position: relative; width: 19px; height: calc(19px + (var(--n) - 1) * 3.5px); }
+.bstack .pchip { position: absolute; left: 0; }
+.bamt { background: rgba(0,0,0,.62); border-radius: 999px; padding: .05em .5em; font-weight: 700; font-size: .8rem; line-height: 1.5; }
+.bet.bet-in .bstack, .bet.bet-in .bamt { animation: betIn .5s cubic-bezier(.3,.7,.3,1) .32s both; }
+@keyframes betIn { from { opacity: 0; transform: translateY(3px) scale(.9); } to { opacity: 1; transform: none; } }
+.pile { position: absolute; width: 0; height: 0; z-index: 2; pointer-events: none; }
+.pile .pchip { position: absolute; transform: translate(-50%, -50%) rotate(var(--rot)); }
+.pile .pchip.drop { animation: chipDrop .42s cubic-bezier(.25,.8,.35,1) both; }
+@keyframes chipDrop { 0% { opacity: 0; transform: translate(-50%, -140%) rotate(calc(var(--rot) - 60deg)) scale(1.15); } 70% { opacity: 1; } 100% { opacity: 1; transform: translate(-50%, -50%) rotate(var(--rot)); } }
+.pile.to-winner { animation: pileOut .5s ease-in .95s both; }
+@keyframes pileOut { to { opacity: 0; transform: scale(.85); } }
+.fchip { position: absolute; transform: translate(-50%, -50%) rotate(0deg); z-index: 8; }
+.fchip.go { transform: translate(-50%, -50%) rotate(var(--rot)); }
+.fly-card.go { transform: translate(-50%, -50%) rotate(var(--rot, 200deg)); }
+.flyer { transition-timing-function: cubic-bezier(.22,.7,.25,1); }
+@media (max-width: 700px) {
+  .pchip, .fchip { width: 14px; height: 14px; }
+  .bstack { width: 14px; height: calc(14px + (var(--n) - 1) * 2.5px); }
+  .bamt { font-size: .68rem; }
+}
+
+/* ===== transiciones suaves al terminar una mano ===== */
+.ghost { pointer-events: none; z-index: 3; animation: ghostOut .55s ease-in both !important; }
+@keyframes ghostOut { from { opacity: 1; } to { opacity: 0; transform: translateY(-6px) scale(.96); } }
+.result-banner.enter, .bonus-banner.enter { animation: bannerIn .6s cubic-bezier(.2,.8,.3,1) .35s both; }
+@keyframes bannerIn { from { opacity: 0; transform: translateY(8px) scale(.96); } to { opacity: 1; transform: none; } }
+.seat.winner .seat-box { animation: winGlow 1.6s ease-in-out .9s 2 both; }
+@keyframes winGlow { 0%, 100% { box-shadow: 0 0 0 0 rgba(242,193,78,0); } 50% { box-shadow: 0 0 0 5px rgba(242,193,78,.45); } }
+.seat-box, .seat .stack { transition: border-color .35s, box-shadow .35s, opacity .35s; }
+.seat.folded .seat-box { transition: opacity .5s; }
+.modal-back { animation: fadeIn .35s ease-out both; }
+.modal { animation: modalIn .4s cubic-bezier(.2,.8,.3,1) both; }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes modalIn { from { opacity: 0; transform: translateY(12px) scale(.97); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .pile .pchip.drop, .ghost, .result-banner.enter, .bonus-banner.enter, .seat.winner .seat-box, .bet.bet-in .bstack, .bet.bet-in .bamt, .modal, .modal-back { animation: none !important; }
+}
+
+/* tapiz vertical (celular parado): cartas comunitarias un poco más chicas para que no choquen con los jugadores */
+.table-area.tz .center .board .card, .table-area.tz .center .slot { --card-w: clamp(24px, 7.4vw, 46px); }

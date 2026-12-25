@@ -806,3 +806,47 @@ test('torneo: inscripción, niveles, pausa, eliminaciones, premios y cuentas', a
   assert.equal(r.data.session.tournament.status, 'terminado');
   assert.equal(daniSeat != null, true);
 });
+
+test('all-in: se muestran las cartas y se reparte el resto de a una calle', async (t) => {
+  const inst = createApp({ dbFile: ':memory:', resultDelayMs: 60000, graceMs: 60000, sweepMs: 1000, runoutMs: 250 });
+  const base = `http://127.0.0.1:${await inst.listen(0)}`;
+  const a = client(base); const b = client(base);
+  await a.post('/api/auth/name', { username: 'Andre' });
+  await b.post('/api/auth/name', { username: 'Benja' });
+  const r = await a.post('/api/tables', { name: 'AllIn', maxPlayers: 4, blindMode: 'both', smallBlind: 1, bigBlind: 2, startingStack: 40, turnSeconds: 30, allowRebuy: true, maxBuyin: 200, bonus72: false });
+  assert.equal(r.status, 200, JSON.stringify(r.data));
+  const code = r.data.table.code;
+  const sa = a.socket(); const sb = b.socket();
+  t.after(async () => { sa.close(); sb.close(); await inst.close(); });
+  await Promise.all([sa.ready, sb.ready]);
+  for (const [s, i] of [[sa, 0], [sb, 1]]) {
+    await s.call('table:join', { code });
+    assert.ok((await s.call('table:sit', { amount: 40, requestId: `ai-sit-000${i}` })).ok);
+    await s.call('table:ready', { ready: true });
+  }
+  assert.ok((await sa.call('table:start')).ok);
+  await until(() => sa.state && sa.state.hand && sa.state.hand.turnSeat != null, 3000, 'mano');
+  const sockOf = (seat) => (sa.state.mySeat === seat ? sa : sb);
+  let st = sa.state;
+  let ack = await sockOf(st.hand.turnSeat).call('table:action', { type: 'allin', turnId: st.hand.turnId, actionId: rid() });
+  assert.ok(ack.ok, ack.error);
+  await until(() => sa.state.hand && sa.state.hand.turnSeat != null && sa.state.hand.legal == null || (sa.state.hand && sa.state.hand.turnSeat !== st.hand.turnSeat), 2000, 'turno del otro');
+  st = sa.state;
+  ack = await sockOf(st.hand.turnSeat).call('table:action', { type: 'call', turnId: st.hand.turnId, actionId: rid() });
+  assert.ok(ack.ok, ack.error);
+
+  // fase de cartas: las dos manos a la vista, sin turno y sin ganador todavía
+  await until(() => sa.state.hand && sa.state.hand.runout, 2000, 'fase de all-in');
+  const rs = sa.state;
+  assert.equal(rs.hand.board.length, 0, 'todavía no salió el flop');
+  assert.equal(rs.hand.turnSeat, null);
+  assert.equal(rs.lastResult, null, 'no se anuncia el ganador antes de tiempo');
+  assert.ok(rs.seats.filter(Boolean).every((x) => x.cards && x.cards.length === 2), 'se ven las cartas de los dos');
+  assert.ok(rs.seats.filter(Boolean).every((x) => x.stack === 0), 'no se ve quién cobró');
+  assert.equal((await sa.call('table:close')).ok, false, 'no se cierra a mitad del all-in');
+  const lens = new Set();
+  await until(() => { if (sa.state.hand) lens.add(sa.state.hand.board.length); return sa.state.lastResult; }, 5000, 'resultado');
+  assert.deepEqual([...lens].sort(), [0, 3, 4, 5], 'flop, turn y river por separado');
+  assert.equal(sa.state.lastResult.board.length, 5);
+  assert.equal(sa.state.seats.filter(Boolean).reduce((s, x) => s + x.stack, 0), 80, 'las fichas no se pierden');
+});

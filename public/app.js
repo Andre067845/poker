@@ -981,7 +981,7 @@ function renderTable(code, opts = {}) {
       setTimeout(() => { if (!document.getElementById('area')) return;
       modal(`${accountsHtml(m.accounts, '🏆 Resultado del torneo')}<div class="row"><a class="btn" href="/historial" data-link data-close>Ver historial</a><button class="btn primary" data-close>Cerrar</button></div>`);
       sounds.play('win');
-      }, 2600);
+      }, 1200);
     }
   });
   socket.on('table:event', (ev) => {
@@ -989,6 +989,7 @@ function renderTable(code, opts = {}) {
       toast(`Quedaste eliminado en ${place(ev.place)} lugar. Podés seguir mirando el torneo.`, 'err');
     }
     if (ev.kind === 'level') sounds.play('turn');
+    if (ev.kind === 'runout') sounds.play('turn');
     if (ev.kind === 'kicked' && state.user && ev.userId === state.user.id) {
       toast('Fuiste expulsado de la mesa por votación. Podés volver a sentarte cuando quieras.', 'err');
     }
@@ -1203,6 +1204,8 @@ function renderTable(code, opts = {}) {
   // Pozo: las fichas se van sumando por mano; cada una tiene su lugar fijo (no salta al redibujar).
   let pileHand = null; let pileColors = []; let pileDrawn = 0; let lastCollected = 0; let pileFadeFor = null;
   let prevBets = new Map(); let prevHandKey = null;
+  let shownHand = null; let shownSeats = new Set();
+  const DEAL_GAP = 120; const DEAL_DUR = 440; // ritmo del crupier
 
   function fitArea() {
     const area = document.getElementById('area');
@@ -1262,6 +1265,55 @@ function renderTable(code, opts = {}) {
     setTimeout(() => { el.style.opacity = '0'; }, delay + dur + 40);
     setTimeout(() => el.remove(), delay + dur + 320);
   }
+  // ---------- reparto realista
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  /** El crupier tira una carta boca abajo: sale girando, se desliza y frena sobre el paño. */
+  function dealCard(fx, from, to, delay, dur = 440) {
+    const area = fx.parentElement;
+    const W = area.clientWidth; const H = area.clientHeight;
+    const dx = ((from.x - to.x) / 100) * W; const dy = ((from.y - to.y) / 100) * H;
+    const end = rnd(-8, 8);
+    const spin = (Math.random() < 0.5 ? -1 : 1) * rnd(110, 210);
+    const el = document.createElement('div');
+    el.className = 'flyer deal-card';
+    el.style.left = `${to.x}%`; el.style.top = `${to.y}%`;
+    fx.appendChild(el);
+    if (reduceMotion() || !el.animate) { setTimeout(() => el.remove(), delay + 50); return; }
+    const base = 'translate(-50%, -50%)';
+    const a = el.animate([
+      { transform: `${base} translate(${dx}px, ${dy}px) rotate(${end + spin}deg) scale(.82)`, opacity: 0, boxShadow: '0 1px 2px rgba(0,0,0,.4)' },
+      { offset: 0.1, opacity: 1 },
+      { offset: 0.62, transform: `${base} translate(${dx * 0.1}px, ${dy * 0.1 - 3}px) rotate(${end + spin * 0.08}deg) scale(1.06)`, boxShadow: '0 8px 14px rgba(0,0,0,.45)' },
+      { transform: `${base} rotate(${end}deg) scale(1)`, opacity: 1, boxShadow: '0 2px 3px rgba(0,0,0,.5)' },
+    ], { duration: dur, delay, easing: 'cubic-bezier(.12,.72,.25,1)', fill: 'both' });
+    a.finished.then(() => el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160, fill: 'forwards' }).finished).then(() => el.remove()).catch(() => el.remove());
+  }
+  /** Carta comunitaria: llega boca abajo desde el crupier y se da vuelta. */
+  function dealBoardCard(el, from, flyDelay, flipDelay) {
+    const area = document.getElementById('area');
+    if (!area || reduceMotion() || !el.animate) { el.classList.remove('down', 'pre'); return; }
+    const ar = area.getBoundingClientRect(); const r = el.getBoundingClientRect();
+    const dx = ar.left + (from.x / 100) * ar.width - (r.left + r.width / 2);
+    const dy = ar.top + (from.y / 100) * ar.height - (r.top + r.height / 2);
+    const rot = rnd(-30, 30);
+    el.classList.remove('pre');
+    el.animate([
+      { transform: `translate(${dx}px, ${dy}px) rotate(${rot}deg) scale(.5)`, opacity: 0 },
+      { offset: 0.12, opacity: 1 },
+      { offset: 0.7, transform: `translate(${dx * 0.06}px, ${dy * 0.06 - 4}px) rotate(${rot * 0.05}deg) scale(1.05)` },
+      { transform: 'none', opacity: 1 },
+    ], { duration: 460, delay: flyDelay, easing: 'cubic-bezier(.12,.72,.25,1)', fill: 'backwards' });
+    setTimeout(() => {
+      if (!el.isConnected) return;
+      el.animate([{ transform: 'perspective(700px) rotateY(0deg) translateY(0)' }, { transform: 'perspective(700px) rotateY(90deg) translateY(-3px)' }], { duration: 170, easing: 'ease-in' })
+        .finished.then(() => {
+          el.classList.remove('down');
+          return el.animate([{ transform: 'perspective(700px) rotateY(-90deg) translateY(-3px)' }, { transform: 'perspective(700px) rotateY(0deg) translateY(0)' }], { duration: 220, easing: 'cubic-bezier(.2,.8,.3,1)' }).finished;
+        }).catch(() => el.classList.remove('down'));
+    }, flipDelay);
+  }
+
   function flyChips(fx, from, to, colors, { delay = 0, spread = 1 } = {}) {
     const r = Math.random;
     colors.forEach((c, i) => {
@@ -1314,14 +1366,15 @@ function renderTable(code, opts = {}) {
     const board = h ? h.board : lr ? lr.board : [];
     const myCore = h && h.myHand ? h.myHand.core : [];
     const cardCls = (c) => (bestCards.size && !bestCards.has(c) ? 'dim' : bestCards.has(c) ? 'win' : myCore.includes(c) ? 'core' : '');
-    const flip = (i) => (i >= boardFrom ? ` flip-in" style="animation-delay:${(i - boardFrom) * 170}ms` : '');
+    const flip = (i) => (i >= boardFrom ? ` flip-in down pre" data-deal="${i - boardFrom}` : '');
     const potTotal = h ? h.totalPot : lr ? lr.pots.reduce((a, p) => a + p.amount, 0) : 0;
     const resultHtml = () => {
       let x = `<div class="result-banner ${resultIsNew ? 'enter' : ''}">${resultText(lr)}</div>`;
       if (lr.bonus72 && lr.bonus72.length) x += lr.bonus72.map((b) => `<div class="bonus-banner ${resultIsNew ? 'enter' : ''}">🎉 ${esc(b.username)} se lleva ${bs(b.amount)} por ganar con 7 y 2</div>`).join('');
       if (lr.shown && lr.shown.length) x += `<div class="status-line">👁 ${lr.shown.map((s) => `${esc(s.username)} mostró ${miniCards(s.cards)}`).join(' · ')}</div>`;
       if (lr.pots.length > 1) x += `<div class="pots">${lr.pots.map((p, i) => `<span class="pot">${i === 0 ? 'Principal' : `Secundario ${i}`}: ${fmt(p.amount)} → ${p.winners.map((w) => esc(w.username)).join(', ')}</span>`).join('')}</div>`;
-      x += `<div class="status-line">${st.gameStarted ? 'La próxima mano empieza en unos segundos…' : ''}</div>`;
+      const tEnd = st.tournament && st.tournament.finishing;
+      x += `<div class="status-line">${tEnd ? `🏆 ¡${esc(lr.winners[0] ? lr.winners[0].username : '')} ganó el torneo!` : st.gameStarted ? 'La próxima mano empieza en unos segundos…' : ''}</div>`;
       return x;
     };
     const waitingText = () => {
@@ -1338,6 +1391,7 @@ function renderTable(code, opts = {}) {
       }
       const side = h && h.pots.length > 1 ? `<span class="tz-side">${h.pots.slice(1).map((p, i) => `lateral ${i + 1}: ${fmt(p.amount)}`).join(' · ')}</span>` : '';
       feltInner += `<div class="tz-pot"><span>POT</span>${potTotal ? `<b>${fmt(potTotal)}</b>` : ''}${side}</div>`;
+      if (h && h.runout) feltInner += '<div class="tz-msg"><div class="status-line allin-line">🔥 All-in · se dan vuelta las cartas que faltan</div></div>';
       if (!h) feltInner += `<div class="tz-msg">${lr ? resultHtml() : `<div class="status-line">${waitingText()}</div>`}</div>`;
     } else {
       let center = '<div class="board">';
@@ -1347,7 +1401,8 @@ function renderTable(code, opts = {}) {
         const side = h.pots.length > 1 ? h.pots.map((p, i) => `<span class="pot">${i === 0 ? 'Principal' : `Secundario ${i}`}: ${fmt(p.amount)}</span>`).join('') : '';
         center += `<div class="pots"><span class="pot"><span class="chip-ico">●</span> Bote: ${fmt(h.totalPot)}</span></div>`;
         if (side) center += `<div class="pots">${side}</div>`;
-        center += `<div class="status-line">Mano #${h.number}<span class="street-lbl"> · ${({ preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River' })[h.street]}</span></div>`;
+        center += h.runout ? `<div class="status-line allin-line">🔥 All-in · se dan vuelta las cartas que faltan</div>`
+          : `<div class="status-line">Mano #${h.number}<span class="street-lbl"> · ${({ preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River' })[h.street]}</span></div>`;
       } else if (lr) {
         center += resultHtml();
       } else {
@@ -1384,6 +1439,8 @@ function renderTable(code, opts = {}) {
     }
 
     // ---- asientos
+    if (handKey !== shownHand) { shownHand = handKey; shownSeats = new Set(); }
+    const nowShown = new Set();
     const dealer = st.dealerSeat;
     const now = Date.now() + clockOffset;
     const curBets = new Map();
@@ -1397,14 +1454,20 @@ function renderTable(code, opts = {}) {
       }
       const isTurn = h && h.turnSeat === i;
       const me = i === st.mySeat;
-      const cls = ['seat', isTurn ? 'turn' : '', me ? 'me' : '', s.folded ? 'folded' : '', winSeats.has(i) && resultIsNew ? 'winner' : ''].join(' ');
+      const cls = ['seat', isTurn ? 'turn' : '', me ? 'me' : '', s.folded ? 'folded' : '', h && s.allIn && !s.folded ? 'allin' : '', winSeats.has(i) && resultIsNew ? 'winner' : ''].join(' ');
       let inner = '';
       if (s.cards && (!me || !h || s.hasCards)) inner = s.cards.map((c) => cardHtml(c, bestCards.has(c) ? 'win' : '')).join('');
       else if (s.hasCards) inner = `${cardHtml(null)}${cardHtml(null)}`;
       const anim = pendingAnims.get(i);
       const animCls = anim === 'check' ? 'knock' : (anim === 'bet' || anim === 'raise' || anim === 'call' || anim === 'allin') ? 'push' : '';
       const dealOrder = newHand && h ? h.dealOrder.indexOf(i) : -1;
-      if (dealOrder >= 0 && inner) inner = `<div class="deal-in" style="animation-delay:${(dealOrder + h.dealOrder.length) * 90 + 380}ms">${inner}</div>`;
+      if (dealOrder >= 0 && inner) {
+        const cards = s.cards && (!me || s.hasCards) ? s.cards.map((c) => cardHtml(c)) : [cardHtml(null), cardHtml(null)];
+        inner = cards.map((c, r) => `<div class="deal-in" style="animation-delay:${(r * h.dealOrder.length + dealOrder) * DEAL_GAP + DEAL_DUR - 40}ms">${c}</div>`).join('');
+      } else if (inner && s.cards && !me && !shownSeats.has(i) && handKey != null) {
+        inner = `<div class="flip-up">${inner}</div>`; // se dan vuelta las cartas (all-in o showdown)
+      }
+      if (s.cards && !me) nowShown.add(i);
       const figure = `<div class="figure">${avatarSvg(s.avatar, { title: s.username })}${handsHtml(s.avatar, inner, animCls)}</div>`;
       let marks = '';
       if (dealer === i) marks += '<span class="mk d" title="Dealer">D</span>';
@@ -1446,13 +1509,24 @@ function renderTable(code, opts = {}) {
       }
     }
     main.innerHTML = html;
+    nowShown.forEach((x) => shownSeats.add(x));
+    // cartas comunitarias nuevas: del crupier al paño, boca abajo, y se dan vuelta
+    const fresh = [...main.querySelectorAll('.card.flip-in[data-deal]')];
+    const flop = fresh.length >= 3;
+    fresh.forEach((el) => {
+      const k = Number(el.dataset.deal);
+      const fly = k * 150;
+      const flipAt = flop ? 2 * 150 + 460 + 140 + k * 200 : 460 + 160;
+      dealBoardCard(el, P.dealer, fly, flipAt);
+    });
+    if (fresh.length) setTimeout(() => sounds.play('deal'), 120);
     main.querySelectorAll('[data-sit]').forEach((b) => b.addEventListener('click', () => sitModal(Number(b.dataset.sit))));
 
     // ---- animaciones (en la capa fx, que no se borra al redibujar)
     if (newHand && h) {
       h.dealOrder.forEach((seat, k) => {
         const p = seatPos(seat, n0, st.mySeat);
-        for (let r = 0; r < 2; r++) fly(fx, P.dealer, { x: p.x, y: p.y - 4 }, 'fly-card', (r * h.dealOrder.length + k) * 90, 380, 170 + Math.random() * 40);
+        for (let r = 0; r < 2; r++) dealCard(fx, P.dealer, { x: p.x + (r ? 1.2 : -1.2), y: p.y - 5 }, (r * h.dealOrder.length + k) * DEAL_GAP, DEAL_DUR);
       });
     }
     for (const [seat, type] of pendingAnims) {
@@ -1622,8 +1696,9 @@ function renderTable(code, opts = {}) {
     }
     if (!me) {
       const free = st.seats.some((s) => !s) && !(st.tournament && st.tournament.status !== 'registro');
-      panel.innerHTML = `<div class="row"><span class="muted">Estás mirando la mesa.</span><span class="spacer"></span>
-        ${free ? '<button class="btn primary" id="p-sit">Sentarme</button>' : '<span class="muted">La mesa está completa.</span>'}</div>`;
+      const tOn = st.tournament && st.tournament.status !== 'registro';
+      panel.innerHTML = `<div class="row"><span class="muted">${tOn ? (st.tournament.myPlace ? `Quedaste ${place(st.tournament.myPlace)}. Estás mirando el torneo.` : 'Estás mirando el torneo.') : 'Estás mirando la mesa.'}</span><span class="spacer"></span>
+        ${free ? '<button class="btn primary" id="p-sit">Sentarme</button>' : tOn ? '' : '<span class="muted">La mesa está completa.</span>'}</div>`;
       const b = document.getElementById('p-sit');
       b && b.addEventListener('click', () => sitModal(null));
       return;
@@ -1635,6 +1710,7 @@ function renderTable(code, opts = {}) {
     if (h && h.myHand) info += `<div class="my-hand-pill" aria-live="polite">🃏 Tenés: <b>${esc(h.myHand.name)}</b></div>`;
     if (h && me.waiting) info += '<div class="muted small">Vas a recibir cartas en la próxima mano.</div>';
     else if (h && me.folded) info += '<div class="muted small">Te retiraste de esta mano.</div>';
+    else if (h && h.runout) info += '<div class="muted small">🔥 All-in: nadie más puede apostar. Se dan vuelta las cartas que faltan…</div>';
     else if (h && !L) {
       const ts = st.seats[h.turnSeat];
       info += `<div class="muted small">Turno de ${esc(ts ? ts.username : '—')}…</div>`;

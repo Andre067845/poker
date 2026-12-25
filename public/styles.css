@@ -721,3 +721,19 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 
 /* tapiz vertical (celular parado): cartas comunitarias un poco más chicas para que no choquen con los jugadores */
 .table-area.tz .center .board .card, .table-area.tz .center .slot { --card-w: clamp(24px, 7.4vw, 46px); }
+
+/* ===== reparto realista y all-in ===== */
+.deal-card { width: calc(var(--card-w, 46px) * .62); height: calc(var(--card-w, 46px) * .62 * 1.4); border-radius: 4px; z-index: 8;
+  background: repeating-linear-gradient(45deg, #8e1f2c 0 4px, #a8303e 4px 8px); border: 1.5px solid #fff; will-change: transform, opacity; }
+.table-area.tz .deal-card { background: repeating-linear-gradient(45deg, #1c1c1c 0 4px, #2a2620 4px 8px); border-color: #d9b77a; }
+.card.down { background: repeating-linear-gradient(45deg, #8e1f2c 0 6px, #a8303e 6px 12px); border: 2px solid #fff; }
+.table-area.tz .card.down { background: repeating-linear-gradient(45deg, #1c1c1c 0 6px, #2a2620 6px 12px); border-color: #d9b77a; }
+.card.down > * { visibility: hidden; }
+.card.pre { opacity: 0; }
+.board .card.flip-in, .tz-slot .card.flip-in { animation: none; backface-visibility: hidden; will-change: transform; }
+.hand-cards .deal-in { animation-duration: .18s; }
+.flip-up { display: flex; gap: inherit; animation: flipUp .5s cubic-bezier(.2,.8,.3,1) both; transform-origin: center; }
+@keyframes flipUp { 0% { transform: perspective(500px) rotateY(90deg); filter: brightness(.5); } 100% { transform: perspective(500px) rotateY(0); filter: none; } }
+.seat.allin .seat-box::after { content: "ALL-IN"; position: absolute; bottom: -9px; left: 50%; transform: translateX(-50%); z-index: 2; background: #c0392b; color: #fff; font-size: .58rem; font-weight: 900; letter-spacing: .06em; padding: .1em .45em; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,.5); }
+.allin-line { border: 1px solid rgba(231,76,60,.6); background: rgba(40,8,6,.78); font-weight: 700; animation: bannerIn .5s cubic-bezier(.2,.8,.3,1) both; }
+@media (prefers-reduced-motion: reduce) { .flip-up, .allin-line { animation: none; } }

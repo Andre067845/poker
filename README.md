@@ -156,6 +156,10 @@ Durante el torneo, una barra arriba de la mesa muestra el nivel, las ciegas, cu�
 
 **Mesa de torneo:** los torneos se juegan sobre un tapiz negro y dorado con el logo de wakapoker (`public/mesas/`). En computadora y en el celular acostado se usa la versión horizontal, con las cartas comunitarias sobre las cajas dibujadas y el bote en la franja "POT". En el celular parado se usa una versión vertical del mismo tapiz. Las mesas normales siguen siendo verdes.
 
+**All-in:** cuando nadie más puede apostar, se dan vuelta las cartas de todos los que siguen en la mano y las comunitarias que faltan salen de a una calle por vez (flop, turn y river, con una pausa entre cada una). El ganador se anuncia recién al final y, mientras tanto, no se ve quién cobró. El servidor controla los tiempos, así que todos ven lo mismo al mismo tiempo (`runoutMs`, 1,6 s por defecto). En el último all-in de un torneo, la mano se ve completa antes del podio.
+
+**Reparto:** el crupier tira cada carta boca abajo, que sale girando, se desliza y frena frente a cada jugador, de a una por vuelta y en orden. Las comunitarias llegan boca abajo y se dan vuelta una por una.
+
 **Fichas:** las apuestas se ven como pilas de fichas blancas, rojas, azules y negras (más fichas y más oscuras cuanto mayor es el monto). Al terminar cada ronda de apuestas las fichas se tiran al pozo y al final de la mano vuelan al ganador. Las cartas de la mano anterior y los carteles se desvanecen en lugar de desaparecer de golpe, y el podio del torneo aparece unos segundos después de la última mano.
 
 En el chat hay una pestaña **"📘 Manual"** que explica cómo funciona el torneo, cómo se reparte el pozo, cómo suben las ciegas, eliminaciones, burbuja, pausa y cuentas, con los datos del torneo en curso.

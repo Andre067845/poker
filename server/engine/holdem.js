@@ -324,6 +324,8 @@ class Hand {
     if (this._live().length === 1) { this._finishUncontested(); return; }
     if (this.street === 'river') { this._showdown(); return; }
     if (this._canActPlayers().length <= 1) {
+      // Nadie más puede apostar (all-in): se reparten las cartas que faltan.
+      this.runoutFrom = this.board.length;
       while (this.street !== 'river') this._dealStreet();
       this._showdown();
       return;

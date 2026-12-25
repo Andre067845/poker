@@ -252,7 +252,7 @@ class Room {
   }
 
   /** Saca del torneo a los jugadores indicados (sin fichas o que abandonaron) y les asigna su puesto. */
-  _eliminate(list) {
+  _eliminate(list, deferFinish = false) {
     // El que abandona queda peor ubicado (se fue primero); entre los que se quedan sin fichas en la misma
     // mano, el que la empezó con menos fichas queda peor ubicado.
     list.sort((a, b) => ((b.reason === 'abandono') - (a.reason === 'abandono')) || (a.startStack - b.startStack));
@@ -272,7 +272,16 @@ class Room {
     }
     const alive = this._aliveCount();
     const paid = this.ts.payouts.length;
-    if (alive <= 1) { this._finishTournament(); return; }
+    if (alive <= 1) {
+      if (deferFinish) {
+        // se deja ver la última mano (cartas, fichas al ganador) antes de cerrar el torneo
+        this.ts.finishing = true;
+        clearTimeout(this.tFinishTimer);
+        this.tFinishTimer = setTimeout(() => { try { this._finishTournament(); } catch (e) { console.error('Error al cerrar el torneo', e); } }, Math.min(this.cfg.resultDelayMs, 3500));
+        return;
+      }
+      this._finishTournament(); return;
+    }
     if (list.length && alive === paid + 1) this._systemChat(`🫧 ¡Burbuja! Quedan ${alive}: el próximo eliminado se va sin premio.`);
     if (list.length && alive === paid && paid > 1) this._systemChat(`💰 ¡Todos los que quedan cobran! Quedan ${alive} jugadores.`);
     this._saveT();
@@ -281,6 +290,8 @@ class Room {
   _prizeFor(place) { return this.ts.prizes[place - 1] || 0; }
 
   _finishTournament() {
+    clearTimeout(this.tFinishTimer);
+    if (!this.ts || this.ts.status !== 'jugando') return;
     const winnerSeat = this.seats.findIndex((x) => x && x.stack > 0 && !x.forfeit);
     const w = this.seats[winnerSeat] || null;
     if (w) this.ts.eliminated.push({ userId: w.userId, username: w.username, code: w.code, place: 1, reason: 'ganador', at: new Date().toISOString() });
@@ -320,6 +331,7 @@ class Room {
     const payouts = ts && ts.status !== 'registro' ? ts.payouts : T.effectivePayouts(this.tcfg.payouts, Math.max(2, seated));
     return {
       status,
+      finishing: !!(ts && ts.finishing),
       paused: !!(ts && ts.paused),
       entry: this.tcfg.entry,
       startingChips: this.tcfg.startingChips,
@@ -350,8 +362,11 @@ class Room {
 
   /** ¿El asiento participa (aunque se haya retirado) de la mano en curso? */
   _inHand(seatIdx) {
-    return !!(this.hand && !this.hand.finished && this.hand.player(seatIdx));
+    return !!(this._handOpen() && this.hand.player(seatIdx));
   }
+
+  /** ¿Hay una mano abierta? (incluye el momento en que se muestran las cartas de un all-in) */
+  _handOpen() { return !!(this.hand && (!this.hand.finished || this.runout)); }
 
   _graceExpired(seat) {
     if (this.isT && this.ts && this.ts.status !== 'registro') return false;
@@ -498,7 +513,7 @@ class Room {
     if (!Number.isInteger(amount) || amount < 1) throw new UserError('El importe de la recarga debe ser un número entero positivo');
     if (amount > room) throw new UserError(room > 0 ? `Podés recargar como máximo Bs ${room} (tope por jugador: Bs ${this.t.max_buyin})` : `Ya tenés el máximo permitido (Bs ${this.t.max_buyin})`);
     seat.pendingRebuys.push({ amount, key });
-    if (!this.hand || this.hand.finished) this._applyPendingRebuys();
+    if (!this._handOpen()) this._applyPendingRebuys();
     this.broadcast();
   }
 
@@ -527,6 +542,7 @@ class Room {
   leave(user) {
     const si = this.seatOf(user.id);
     if (si < 0) return;
+    if (this.tPlaying && this.ts.finishing) return; // el torneo ya tiene ganador: se cierra en un instante
     if (this.tPlaying) {
       // En el torneo, abandonar es quedar eliminado (se retira de la mano en curso).
       const seat = this.seats[si];
@@ -571,7 +587,8 @@ class Room {
 
   close(user) {
     if (user.id !== this.t.owner_id) throw new UserError('Solo el creador puede cerrar la mesa');
-    if (this.hand && !this.hand.finished) throw new UserError('Esperá a que termine la mano en curso para cerrar la mesa');
+    if (this.isT && this.ts && this.ts.finishing) { this._finishTournament(); return; }
+    if (this._handOpen()) throw new UserError('Esperá a que termine la mano en curso para cerrar la mesa');
     this.db.tx(() => {
       this.db.prepare("UPDATE poker_tables SET status = 'closed' WHERE id = ?").run(this.t.id);
       if (this.session) {
@@ -602,8 +619,8 @@ class Room {
   // ------------------------------------------------------------------ manos
   _scheduleNextHand(delay) {
     if (!this.session || !this.session.game_started || this.t.status !== 'open') return;
-    if (this.hand && !this.hand.finished) return;
-    if (this.isT && (!this.tPlaying || this.ts.paused)) return;
+    if (this._handOpen()) return;
+    if (this.isT && (!this.tPlaying || this.ts.paused || this.ts.finishing)) return;
     clearTimeout(this.nextHandTimer);
     this.nextHandTimer = setTimeout(() => {
       try { this._startHand(); } catch (e) { console.error('Error al iniciar mano', e); }
@@ -611,7 +628,7 @@ class Room {
   }
 
   _startHand() {
-    if (this.hand && !this.hand.finished) return;
+    if (this._handOpen()) return;
     if (!this.session || !this.session.game_started) return;
     if (this.isT && (!this.tPlaying || this.ts.paused)) return;
     clearTimeout(this.nextHandTimer);
@@ -676,8 +693,8 @@ class Room {
 
   _afterHandProgress() {
     clearTimeout(this.turnTimer);
-    if (!this.hand) return;
-    if (this.hand.finished) { this._finishHand(); return; }
+    if (!this.hand || this.runout) return;
+    if (this.hand.finished) { this._handDone(); return; }
     this.turnId += 1;
     const ms = this.cfg.turnMsOverride || this.t.turn_seconds * 1000;
     this.turnDeadline = Date.now() + ms;
@@ -695,7 +712,33 @@ class Room {
     this.broadcast();
   }
 
+  /**
+   * Si la mano terminó con un all-in y faltaban cartas, se muestran las cartas de todos
+   * y se dan vuelta las que faltan de a una calle por vez, antes de anunciar al ganador.
+   */
+  _handDone() {
+    const h = this.hand;
+    const res = h.result;
+    if (res.type !== 'showdown' || h.runoutFrom == null || h.runoutFrom >= 5) { this._finishHand(); return; }
+    const base = this.cfg.runoutMs == null ? 1600 : this.cfg.runoutMs;
+    this.runout = { h, shown: h.runoutFrom, cards: new Map(res.showdown.map((x) => [x.seat, x.cards])) };
+    this.emitEvent({ kind: 'runout' });
+    this.broadcast();
+    const step = () => {
+      const ro = this.runout;
+      if (!ro || ro.h !== this.hand) return;
+      if (ro.shown >= 5) { this.runout = null; this._finishHand(); return; }
+      ro.shown = ro.shown < 3 ? 3 : ro.shown + 1;
+      this.broadcast();
+      // un poco más de suspenso antes del river
+      this.runoutTimer = setTimeout(step, ro.shown === 4 ? base * 1.25 : ro.shown === 5 ? base : base * 1.1);
+    };
+    this.runoutTimer = setTimeout(step, base * 0.9);
+  }
+
   _finishHand() {
+    clearTimeout(this.runoutTimer);
+    this.runout = null;
     const h = this.hand;
     const res = h.result;
     // Bono 7-2: si la mesa lo tiene activado y alguien gana con 7 y 2 en la mano,
@@ -769,8 +812,9 @@ class Room {
       const out = h.players
         .filter((p) => this.seats[p.seat] && (p.stack === 0 || this.seats[p.seat].forfeit))
         .map((p) => ({ seat: p.seat, startStack: p.startStack, reason: p.stack === 0 ? 'sin fichas' : 'abandono' }));
-      if (out.length) this._eliminate(out);
+      if (out.length) this._eliminate(out, true);
       if (!this.tPlaying) { this.broadcast(); return; }
+      if (this.ts.finishing) { this._saveT(); this.pushAccounts(); this.broadcast(); return; }
       this._saveT();
       this._scheduleNextHand(this.cfg.resultDelayMs);
       this.pushAccounts();
@@ -788,7 +832,7 @@ class Room {
   // ------------------------------------------------------------------ vistas
   /** Tras terminar la mano, un jugador puede mostrar voluntariamente sus cartas. */
   showCards(user) {
-    if (this.hand && !this.hand.finished) throw new UserError('Solo podés mostrar tus cartas cuando termina la mano');
+    if (this._handOpen()) throw new UserError('Solo podés mostrar tus cartas cuando termina la mano');
     const si = this.seatOf(user.id);
     if (!this.lastResult || si < 0 || !this.lastHoles || !this.lastHoles.has(user.id)) throw new UserError('No tenés cartas para mostrar');
     const lr = this.lastResult;
@@ -965,7 +1009,8 @@ class Room {
   }
 
   view(userId) {
-    const h = this.hand && !this.hand.finished ? this.hand : null;
+    const h = this._handOpen() ? this.hand : (this.runout ? this.runout.h : null);
+    const ro = this.runout && h === this.runout.h ? this.runout : null;
     const mySeat = this.seatOf(userId);
     const revealed = new Map();
     if (!h && this.lastResult) for (const s of [...this.lastResult.showdown, ...this.lastResult.shown]) revealed.set(s.seat, s.cards);
@@ -975,11 +1020,13 @@ class Room {
       const hp = h ? h.player(i) : null;
       let cards = null;
       if (hp && s.userId === userId) cards = hp.hole.slice();
+      else if (ro && ro.cards.has(i)) cards = ro.cards.get(i);
       else if (revealed.has(i)) cards = revealed.get(i);
       else if (!h && this.lastResult && s.userId === userId && this.lastHoles && this.lastHoles.has(userId)) cards = this.lastHoles.get(userId);
       return {
         seat: i, userId: s.userId, username: s.username, code: s.code, avatar: this.mgr.avatarOf(s.userId),
-        stack: hp ? hp.stack : s.stack,
+        // durante el all-in todavía no se ve quién cobró
+        stack: hp ? (ro ? hp.startStack - hp.total : hp.stack) : s.stack,
         connected: this.isConnected(s.userId),
         ready: s.ready,
         inHand: !!hp,
@@ -1000,21 +1047,22 @@ class Room {
       const pots = h.pots(true);
       hand = {
         number: this.handNumber,
-        street: h.street,
-        board: h.board.slice(),
+        street: ro ? (['preflop', 'preflop', 'preflop', 'flop', 'turn', 'river'])[ro.shown] : h.street,
+        board: ro ? h.board.slice(0, ro.shown) : h.board.slice(),
+        runout: !!ro,
         pots: pots.map((p) => ({ amount: p.amount, players: p.eligible.length })),
         totalPot: h.players.reduce((s, p) => s + p.total, 0),
         currentBet: h.currentBet,
         dealerSeat: h.dealerSeat, sbSeat: h.sbSeat, bbSeat: h.bbSeat,
         dealOrder: h._positionOrder(),
-        turnSeat: h.turnSeat,
+        turnSeat: ro ? null : h.turnSeat,
         turnId: this.turnId,
-        deadline: this.turnDeadline,
-        legal: mySeat >= 0 ? h.legalActions(mySeat) : null,
+        deadline: ro ? null : this.turnDeadline,
+        legal: mySeat >= 0 && !ro ? h.legalActions(mySeat) : null,
         // Solo el propio jugador recibe su juego actual (calculado con sus cartas y las de la mesa).
         myHand: (() => {
           const me = mySeat >= 0 ? h.player(mySeat) : null;
-          return me && !me.folded ? currentHand(me.hole, h.board) : null;
+          return me && !me.folded ? currentHand(me.hole, ro ? h.board.slice(0, ro.shown) : h.board) : null;
         })(),
       };
     }
@@ -1045,7 +1093,7 @@ class Room {
       players: this.seats.filter(Boolean).map((s) => ({ username: s.username, code: s.code, stack: s.stack, avatar: this.mgr.avatarOf(s.userId) })),
       freeSeats: this.seats.filter((s) => !s).length,
       gameStarted: !!(this.session && this.session.game_started),
-      handInProgress: !!(this.hand && !this.hand.finished),
+      handInProgress: !!(this._handOpen()),
       tournamentStatus: this.isT ? (this.ts ? this.ts.status : (this.t.status === 'closed' ? 'terminado' : 'registro')) : null,
     };
   }
@@ -1109,7 +1157,7 @@ class TableManager {
 
   stop() {
     clearInterval(this._sweepTimer);
-    for (const r of this.rooms.values()) { clearTimeout(r.turnTimer); clearTimeout(r.nextHandTimer); clearTimeout(r.levelTimer); if (r.vote) clearTimeout(r.vote.timer); }
+    for (const r of this.rooms.values()) { clearTimeout(r.turnTimer); clearTimeout(r.runoutTimer); clearTimeout(r.tFinishTimer); clearTimeout(r.nextHandTimer); clearTimeout(r.levelTimer); if (r.vote) clearTimeout(r.vote.timer); }
   }
 
   room(tableId) {

@@ -150,4 +150,4 @@ function createHistory(db) {
   return { listSessions, sessionDetail };
 }
 
-module.exports = { createHistory, sessionAccounts, settle };
+module.exports = { createHistory, sessionAccounts, settle, sessionPlayers, tournamentInfo };

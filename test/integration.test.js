@@ -522,28 +522,57 @@ test('mesa sin ciegas, personaje y cuentas en vivo', async (t) => {
   assert.equal(r.data.session.players.find((p) => p.username === 'andre').reloadCount, 3);
 });
 
-test('entrar solo con nombre y recibir las cuentas tras cada mano', async (t) => {
+test('cuentas con contraseña: las cuentas viejas conservan sus datos y la sesión queda guardada', async (t) => {
   const inst = createApp({ dbFile: ':memory:', resultDelayMs: 60000, graceMs: 60000, sweepMs: 1000 });
   const base = `http://127.0.0.1:${await inst.listen(0)}`;
   const a = client(base); const b = client(base);
+  // una cuenta de antes (cuando se entraba solo con el nombre), con una sesión abierta en su navegador
+  const { createAuth } = require('../server/auth');
+  const au = createAuth(inst.db);
+  const old = au.enterWithName({ username: 'Andre' });
+  const oldTok = au.createSession(old.id).token;
+  const oldFetch = (path, opts = {}) => fetch(base + path, { ...opts, headers: { 'content-type': 'application/json', origin: base, cookie: `pk_sid=${oldTok}` } });
   let r = await a.post('/api/auth/name', { username: 'Andre' });
+  assert.equal(r.status, 410, 'ya no se entra solo con el nombre');
+  let x = await oldFetch('/api/tables');
+  assert.equal(x.status, 403, 'la cuenta vieja tiene que crear su contraseña');
+  assert.equal((await x.json()).needsPassword, true);
+  r = await a.post('/api/auth/check', { username: 'andre' });
+  assert.deepEqual(r.data, { status: 'claim', username: 'Andre' });
+  r = await a.post('/api/auth/enter', { username: 'andre', password: '12' });
+  assert.equal(r.status, 400, 'contraseña demasiado corta');
+  r = await a.post('/api/auth/enter', { username: 'andre', password: 'clave1' });
   assert.equal(r.status, 200, JSON.stringify(r.data));
-  r = await client(base).post('/api/auth/name', { username: 'andre' });
-  assert.equal(r.status, 200, 'mientras no esté jugando, se puede volver a entrar con el mismo nombre');
-  assert.equal(r.data.user.username, 'Andre');
-  r = await b.post('/api/auth/name', { username: 'Beto' });
+  assert.equal(r.data.status, 'claim');
+  assert.equal(r.data.user.id, old.id, 'es la misma cuenta: no se pierde nada');
+  assert.equal(r.data.user.username, 'Andre', 'el nombre queda igual');
+  assert.equal(r.data.user.guest, false);
+  x = await oldFetch('/api/me');
+  assert.equal((await x.json()).user, null, 'la sesión sin contraseña se cierra');
+  r = await client(base).post('/api/auth/check', { username: 'Andre' });
+  assert.equal(r.data.status, 'login');
+  r = await client(base).post('/api/auth/enter', { username: 'Andre', password: 'otra' });
+  assert.equal(r.status, 401, 'nadie más entra sin la contraseña');
+  r = await client(base).post('/api/auth/enter', { username: 'Andre', password: 'clave1' });
+  assert.equal(r.status, 200, 'desde otro dispositivo, con la contraseña');
+  r = await b.post('/api/auth/check', { username: 'Beto' });
+  assert.equal(r.data.status, 'new');
+  r = await b.post('/api/auth/enter', { username: 'Beto', password: 'beto123' });
   assert.equal(r.status, 200);
+  assert.equal(r.data.status, 'new');
   r = await a.get('/api/me');
   assert.equal(r.data.user.username, 'Andre', 'queda guardado en el navegador');
-  const code = (await a.post('/api/tables', { name: 'Viernes', maxPlayers: 4, startingStack: 30, useBlinds: false, turnSeconds: 30, allowRebuy: true, maxBuyin: 300 })).data.table.code;
+  r = await a.post('/api/auth/password', { current: 'mal', password: 'clave2' });
+  assert.equal(r.status, 401);
+  r = await a.post('/api/auth/password', { current: 'clave1', password: 'clave2' });
+  assert.equal(r.status, 200);
+  const code = (await a.post('/api/tables', { name: 'Viernes', maxPlayers: 4, startingStack: 30, smallBlind: 1, bigBlind: 2, turnSeconds: 30, allowRebuy: true, maxBuyin: 300 })).data.table.code;
   const sa = a.socket(); const sb = b.socket();
   t.after(async () => { sa.close(); sb.close(); await inst.close(); });
   const accA = []; const accB = [];
   sa.on('table:accounts', (x) => accA.push(x)); sb.on('table:accounts', (x) => accB.push(x));
   await Promise.all([sa.ready, sb.ready]);
   await sa.call('table:join', { code }); await sb.call('table:join', { code });
-  r = await client(base).post('/api/auth/name', { username: 'Andre' });
-  assert.equal(r.status, 409, 'si está conectado, nadie puede entrar con su nombre');
   await sa.call('table:sit', { amount: 30, requestId: 'andre-sit-1' });
   await sb.call('table:sit', { amount: 30, requestId: 'beto-sit-01' });
   await sb.call('table:rebuy', { amount: 20, requestId: 'beto-rb-001' });
@@ -562,13 +591,23 @@ test('entrar solo con nombre y recibir las cuentas tras cada mano', async (t) =>
   // el último que se levanta cierra la sesión: llega la cuenta final
   await sa.call('table:leave'); await sb.call('table:leave');
   await until(() => accB.some((x) => x.endedAt), 2000, 'cuenta final');
+  // apartado Cuenta: todo el historial, incluido lo jugado
+  const accA2 = (await a.get('/api/account')).data.account;
+  const accB2 = (await b.get('/api/account')).data.account;
+  assert.equal(accA2.username, 'Andre');
+  assert.equal(accA2.results.length, 1);
+  assert.equal(accA2.totals.net + accB2.totals.net, 0, 'lo que gana uno lo pierde el otro');
+  assert.equal(accA2.hands.played, 1);
+  const winner = accA2.totals.net > 0 ? accA2 : accB2; const loser = winner === accA2 ? accB2 : accA2;
+  assert.equal(loser.rival && loser.rival.username, winner.username, 'el mayor rival es el que más le ganó');
+  assert.equal(winner.victim && winner.victim.username, loser.username);
 });
 
 test('mesa con solo SB', async () => {
   const inst = createApp({ dbFile: ':memory:' });
   const base = `http://127.0.0.1:${await inst.listen(0)}`;
   const a = client(base);
-  await a.post('/api/auth/name', { username: 'Andre' });
+  await a.post('/api/auth/enter', { username: 'Andre', password: 'clave1234' });
   let r = await a.post('/api/tables', { name: 'SB', maxPlayers: 6, startingStack: 5, blindMode: 'sb', smallBlind: 1, turnSeconds: 30, allowRebuy: true, maxBuyin: 100 });
   assert.equal(r.status, 400, 'entrada mínima: 10 SB');
   r = await a.post('/api/tables', { name: 'SB', maxPlayers: 6, startingStack: 30, blindMode: 'sb', smallBlind: 1, turnSeconds: 30, allowRebuy: true, maxBuyin: 100 });
@@ -584,7 +623,7 @@ test('bono 7-2: quien gana con 7 y 2 cobra Bs 1 de cada jugador', async (t) => {
   const base = `http://127.0.0.1:${await inst.listen(0)}`;
   const cs = [client(base), client(base), client(base)];
   const names = ['Andre', 'Benja', 'Caro'];
-  for (let i = 0; i < 3; i++) await cs[i].post('/api/auth/name', { username: names[i] });
+  for (let i = 0; i < 3; i++) await cs[i].post('/api/auth/enter', { username: names[i], password: 'clave1234' });
   let r = await cs[0].post('/api/tables', { name: 'Siete dos', maxPlayers: 4, startingStack: 30, blindMode: 'sb', smallBlind: 1, turnSeconds: 30, allowRebuy: false, maxBuyin: 100, bonus72: true });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   assert.equal(r.data.table.bonus72, true);
@@ -637,7 +676,7 @@ test('si la base de respaldo falla, el servidor arranca igual y no pisa la copia
   const r = await client(base).get('/healthz');
   assert.equal(r.data.ok, true);
   assert.equal(r.data.respaldo, 'sin conexión');
-  const e = await client(base).post('/api/auth/name', { username: 'Andre' });
+  const e = await client(base).post('/api/auth/enter', { username: 'Andre', password: 'clave1234' });
   assert.equal(e.status, 200, 'se puede entrar igual');
   await inst.close();
   assert.equal(saves, 0, 'no sube una base vacía encima de la copia buena');
@@ -649,7 +688,7 @@ test('votación para expulsar: solo el creador la abre, 70% decide y el expulsad
   const base = `http://127.0.0.1:${await inst.listen(0)}`;
   const names = ['Dueno', 'Benja', 'Caro', 'Dani'];
   const cs = names.map(() => client(base));
-  for (let i = 0; i < 4; i++) await cs[i].post('/api/auth/name', { username: names[i] });
+  for (let i = 0; i < 4; i++) await cs[i].post('/api/auth/enter', { username: names[i], password: 'clave1234' });
   const code = (await cs[0].post('/api/tables', { name: 'Votos', maxPlayers: 6, startingStack: 30, blindMode: 'sb', smallBlind: 1, turnSeconds: 30, allowRebuy: true, maxBuyin: 100 })).data.table.code;
   const ss = cs.map((c) => c.socket());
   t.after(async () => { ss.forEach((s) => s.close()); await inst.close(); });
@@ -721,7 +760,7 @@ test('torneo: inscripción, niveles, pausa, eliminaciones, premios y cuentas', a
   const base = `http://127.0.0.1:${await inst.listen(0)}`;
   const names = ['Andre', 'Benja', 'Caro', 'Dani'];
   const cs = names.map(() => client(base));
-  for (let i = 0; i < 4; i++) await cs[i].post('/api/auth/name', { username: names[i] });
+  for (let i = 0; i < 4; i++) await cs[i].post('/api/auth/enter', { username: names[i], password: 'clave1234' });
   const cfg = { name: 'Copa', maxPlayers: 4, entry: 100, startingChips: 400, blindMode: 'both', smallBlind: 10, bigBlind: 20, levelMinutes: 10, turnSeconds: 30, bonus72: false, payouts: [50, 30, 20] };
   let r = await cs[0].post('/api/tournaments', { ...cfg, payouts: [50, 30] });
   assert.equal(r.status, 400, 'los porcentajes tienen que sumar 100');
@@ -760,7 +799,7 @@ test('torneo: inscripción, niveles, pausa, eliminaciones, premios y cuentas', a
   assert.deepEqual(room.ts.prizes, [200, 120, 80]);
   assert.equal(ss[0].state.hand.sbSeat != null, true);
   assert.equal((await ss[1].call('table:rebuy', { amount: 100, requestId: 'no-rebuy-01' })).ok, false, 'sin recargas');
-  const late = client(base); await late.post('/api/auth/name', { username: 'Tarde' });
+  const late = client(base); await late.post('/api/auth/enter', { username: 'Tarde', password: 'clave1234' });
   const sl = late.socket(); await sl.ready; await sl.call('table:join', { code });
   assert.equal((await sl.call('table:sit', { amount: 400, requestId: 'late-sit-01' })).ok, false, 'no se entra con el torneo empezado');
   sl.close();
@@ -805,14 +844,21 @@ test('torneo: inscripción, niveles, pausa, eliminaciones, premios y cuentas', a
   r = await cs[2].get(`/api/history/${acc.sessionId}`);
   assert.equal(r.data.session.tournament.status, 'terminado');
   assert.equal(daniSeat != null, true);
+  // apartado Cuenta: torneos ganados y resultado del torneo
+  for (const p of byPlace) {
+    const st = (await cs[names.indexOf(p.username)].get('/api/account')).data.account;
+    assert.equal(st.tournaments.played, 1);
+    assert.equal(st.tournaments.won, p.place === 1 ? 1 : 0);
+    assert.equal(st.totals.net, p.balance);
+  }
 });
 
 test('all-in: se muestran las cartas y se reparte el resto de a una calle', async (t) => {
   const inst = createApp({ dbFile: ':memory:', resultDelayMs: 60000, graceMs: 60000, sweepMs: 1000, runoutMs: 250 });
   const base = `http://127.0.0.1:${await inst.listen(0)}`;
   const a = client(base); const b = client(base);
-  await a.post('/api/auth/name', { username: 'Andre' });
-  await b.post('/api/auth/name', { username: 'Benja' });
+  await a.post('/api/auth/enter', { username: 'Andre', password: 'clave1234' });
+  await b.post('/api/auth/enter', { username: 'Benja', password: 'clave1234' });
   const r = await a.post('/api/tables', { name: 'AllIn', maxPlayers: 4, blindMode: 'both', smallBlind: 1, bigBlind: 2, startingStack: 40, turnSeconds: 30, allowRebuy: true, maxBuyin: 200, bonus72: false });
   assert.equal(r.status, 200, JSON.stringify(r.data));
   const code = r.data.table.code;

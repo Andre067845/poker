@@ -1,5 +1,6 @@
 /* wakapoker — cliente. Sin dependencias salvo socket.io. */
 import { sounds } from './sound.js';
+import { VERSION, CHANGELOG } from './changelog.js';
 import { avatarSvg, handsHtml, LABELS, ORDER, labelOf, DEALER } from './avatar.js';
 
 const $app = document.getElementById('app');
@@ -38,6 +39,7 @@ async function api(method, path, body) {
   if (!res.ok) {
     const err = new Error(data.error || `Error ${res.status}`);
     err.status = res.status;
+    if (data.needsPassword && state.user) { state.user.guest = true; setTimeout(() => route(), 0); }
     throw err;
   }
   return data;
@@ -134,6 +136,7 @@ async function route() {
   }
   if (!state.user.avatar) await loadMe();
   if (!state.user) return renderAuth();
+  if (state.user.guest) { if (path.startsWith('/m/')) sessionStorage.setItem('afterLogin', path); return renderClaim(); }
   const after = sessionStorage.getItem('afterLogin');
   if (after) { sessionStorage.removeItem('afterLogin'); if (after !== path) return navigate(after, true); }
 
@@ -144,6 +147,7 @@ async function route() {
   if (path === '/historial') return renderHistory();
   if ((m = path.match(/^\/historial\/([\w-]+)$/))) return renderSession(m[1]);
   if (path === '/reglas') return renderRules();
+  if (path === '/cuenta') return renderAccount();
   if ((m = path.match(/^\/m\/([A-Za-z0-9]{4,12})$/))) return renderJoin(m[1].toUpperCase());
   navigate('/', true);
 }
@@ -156,16 +160,17 @@ function shell(active, inner) {
     <a class="brand" href="/" data-link>♠ waka<span>poker</span></a>
     <nav class="tabs" aria-label="Secciones">
       <a class="tab ${active === 'lobby' ? 'active' : ''}" href="/" data-link>Mesas</a>
-      <a class="tab ${active === 'history' ? 'active' : ''}" href="/historial" data-link>Historial de partidas</a>
+      <a class="tab ${active === 'history' ? 'active' : ''}" href="/historial" data-link>Historial<span class="hide-sm"> de partidas</span></a>
       <a class="tab ${active === 'rules' ? 'active' : ''}" href="/reglas" data-link>Reglas</a>
+      <a class="tab ${active === 'account' ? 'active' : ''}" href="/cuenta" data-link>Cuenta</a>
     </nav>
     <div class="userchip">
       <span class="uname">${esc(u.username)}</span><span class="code-pill" title="Tu código de jugador">${esc(u.code)}</span>
       <button class="icon-btn" id="sound-toggle" title="Sonido" aria-label="Activar o desactivar sonido">${sounds.enabled ? '🔊' : '🔇'}</button>
-      <button class="btn small ghost" id="logout">Cambiar nombre</button>
     </div>
   </header>
-  <main class="page">${inner}</main>`;
+  <main class="page">${inner}</main>
+  <footer class="ver-foot"><a href="/cuenta#novedades" data-link>wakapoker v${VERSION}</a></footer>`;
   bindShell();
 }
 
@@ -177,12 +182,31 @@ function bindShell() {
     if (sounds.enabled) sounds.play('check');
     toast(sounds.enabled ? 'Sonido activado' : 'Sonido desactivado');
   });
-  const lo = document.getElementById('logout');
-  lo && lo.addEventListener('click', async () => {
-    await api('POST', '/api/auth/logout', {}).catch(() => {});
-    state.user = null;
-    navigate('/');
-  });
+
+}
+
+// ------------------------------------------------------------------ novedades
+function changelogHtml({ compact = false } = {}) {
+  const [cur, ...old] = CHANGELOG;
+  const list = (v) => `<ul class="cl-list">${v.changes.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>`;
+  return `<section class="card-panel changelog" id="novedades">
+    <div class="cl-head"><span class="cl-badge">Novedades</span><b>Versión ${esc(cur.version)}</b><span class="muted small">· ${esc(cur.title)}</span></div>
+    ${compact ? `<details><summary>Ver qué cambió</summary>${list(cur)}</details>` : list(cur)}
+    ${!compact && old.length ? `<details class="cl-old"><summary>Versiones anteriores</summary>${old.map((v) => `<h4>Versión ${esc(v.version)} · ${esc(v.title)}</h4>${list(v)}`).join('')}</details>` : ''}
+  </section>`;
+}
+/** En el lobby: abierta si hay una versión que todavía no viste; después queda plegada. */
+function lobbyChangelog() {
+  let seen = null;
+  try { seen = localStorage.getItem('seenVersion'); } catch { /* sin almacenamiento */ }
+  const fresh = seen !== VERSION;
+  try { localStorage.setItem('seenVersion', VERSION); } catch { /* sin almacenamiento */ }
+  const cur = CHANGELOG[0];
+  return `<details class="card-panel changelog" ${fresh ? 'open' : ''}>
+    <summary class="cl-head"><span class="cl-badge">${fresh ? 'Nuevo' : 'Novedades'}</span><b>Versión ${esc(cur.version)}</b><span class="muted small">· ${esc(cur.title)}</span></summary>
+    <ul class="cl-list">${cur.changes.map((c) => `<li>${esc(c)}</li>`).join('')}</ul>
+    <a class="small" href="/cuenta#novedades" data-link>Ver todas las versiones</a>
+  </details>`;
 }
 
 // ------------------------------------------------------------------ autenticación
@@ -195,34 +219,205 @@ function renderAuth() {
       <div class="suits">♠<span class="r">♥</span>♣<span class="r">♦</span></div>
       <h1>wakapoker</h1>
       <p class="muted">Texas Hold'em en tiempo real con tus amigos.</p>
-      ${invited ? '<p class="form-ok">Te invitaron a una mesa. Escribí tu nombre y te llevamos directo.</p>' : ''}
+      ${invited ? '<p class="form-ok">Te invitaron a una mesa. Iniciá sesión y te llevamos directo.</p>' : ''}
     </div>
     <div class="card-panel">
-      <form id="f" novalidate>
-        <label for="username">¿Cómo te llamás?</label>
-        <input id="username" name="username" type="text" autocomplete="nickname" autocapitalize="words" maxlength="20" placeholder="Tu nombre en la mesa" required>
-        <div class="hint">Solo tu nombre, sin contraseña. Entre 3 y 20 caracteres.</div>
+      <form id="f" novalidate autocomplete="on">
+        <label for="username">Tu nombre</label>
+        <input id="username" name="username" type="text" autocomplete="username" autocapitalize="words" maxlength="20" placeholder="El nombre que usás en la mesa" required>
+        <div id="pw-box" class="hidden">
+          <p class="small" id="pw-msg"></p>
+          <label for="password">Contraseña</label>
+          <input id="password" name="password" type="password" maxlength="200">
+          <div id="pw2-box" class="hidden">
+            <label for="password2">Repetí la contraseña</label>
+            <input id="password2" name="password2" type="password" autocomplete="new-password" maxlength="200">
+          </div>
+        </div>
         <div id="err"></div>
-        <button class="btn primary block" style="margin-top:1em">Entrar</button>
+        <button class="btn primary block" style="margin-top:1em" id="go">Continuar</button>
       </form>
-      <p class="muted small" style="text-align:center;margin-top:1em">Si ya jugaste antes, escribí el mismo nombre.</p>
+      <p class="small" style="text-align:center;margin-top:.8em"><a href="#" id="other" class="hidden">Usar otro nombre</a></p>
+      <p class="muted small" style="text-align:center;margin-top:.4em">Tu sesión queda iniciada en este dispositivo.</p>
     </div>
-    <p class="disclaimer">La app no maneja dinero: solo lleva la cuenta de cada partida y muestra quién le paga a quién.</p>
+    ${changelogHtml({ compact: true })}
+    <p class="disclaimer">La app no maneja dinero: solo lleva la cuenta de cada partida y muestra quién le paga a quién. v${VERSION}</p>
   </div></div>`;
   const f = document.getElementById('f');
+  const $ = (id) => document.getElementById(id);
+  let status = null;
+  const err = (m) => { $('err').innerHTML = m ? `<div class="form-error">${esc(m)}</div>` : ''; };
+  const reset = () => {
+    status = null; $('pw-box').classList.add('hidden'); $('other').classList.add('hidden');
+    $('username').readOnly = false; $('go').textContent = 'Continuar'; err('');
+  };
+  $('other').addEventListener('click', (e) => { e.preventDefault(); reset(); $('username').focus(); });
+  f.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('go');
+    btn.disabled = true; err('');
+    try {
+      if (!status) {
+        const r = await api('POST', '/api/auth/check', { username: f.username.value });
+        status = r.status;
+        f.username.value = r.username;
+        f.username.readOnly = true;
+        $('other').classList.remove('hidden');
+        $('pw-box').classList.remove('hidden');
+        const isNew = status !== 'login';
+        $('pw2-box').classList.toggle('hidden', !isNew);
+        $('password').autocomplete = isNew ? 'new-password' : 'current-password';
+        $('pw-msg').innerHTML = status === 'new'
+          ? `<b>Cuenta nueva.</b> Elegí una contraseña (mínimo 4 caracteres). Ojo: <b>${esc(r.username)}</b> va a ser tu nombre en la mesa y no se puede cambiar.`
+          : status === 'claim'
+            ? `<b>¡Hola de nuevo, ${esc(r.username)}!</b> Encontramos tu historial. Para protegerlo, creá una contraseña: desde ahora vas a entrar con ella y no se pierde nada.`
+            : `Ingresá tu contraseña, <b>${esc(r.username)}</b>.`;
+        btn.textContent = status === 'login' ? 'Entrar' : status === 'claim' ? 'Crear contraseña y entrar' : 'Crear cuenta';
+        $('password').focus();
+      } else {
+        if (status !== 'login' && f.password.value !== f.password2.value) throw new Error('Las contraseñas no coinciden');
+        const r = await api('POST', '/api/auth/enter', { username: f.username.value, password: f.password.value });
+        state.user = r.user;
+        if (r.status !== 'login') toast(r.status === 'claim' ? 'Listo: tu cuenta ya tiene contraseña y conservaste todo tu historial.' : '¡Cuenta creada!', 'ok');
+        route();
+      }
+    } catch (e2) {
+      err(e2.message);
+    } finally { btn.disabled = false; }
+  });
+}
+
+/** Cuenta de antes con la sesión todavía abierta: crear la contraseña sin volver a escribir el nombre. */
+function renderClaim() {
+  $app.innerHTML = `
+  <div class="auth-wrap"><div class="auth-box">
+    <div class="auth-hero"><div class="suits">♠<span class="r">♥</span>♣<span class="r">♦</span></div><h1>wakapoker</h1></div>
+    <div class="card-panel">
+      <h2 style="margin-top:0">Creá tu contraseña, ${esc(state.user.username)}</h2>
+      <p class="muted small">Desde la versión ${VERSION} se entra con nombre y contraseña. Tu nombre y todo tu historial quedan como están.</p>
+      <form id="f" novalidate>
+        <input type="text" name="username" autocomplete="username" value="${esc(state.user.username)}" hidden>
+        <label for="password">Contraseña nueva</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" maxlength="200" required>
+        <label for="password2">Repetí la contraseña</label>
+        <input id="password2" name="password2" type="password" autocomplete="new-password" maxlength="200" required>
+        <div id="err"></div>
+        <button class="btn primary block" style="margin-top:1em">Guardar y seguir</button>
+      </form>
+      <p class="small" style="text-align:center;margin-top:1em"><a href="#" id="notme">No soy ${esc(state.user.username)}</a></p>
+    </div>
+    ${changelogHtml({ compact: true })}
+  </div></div>`;
+  const f = document.getElementById('f');
+  document.getElementById('notme').addEventListener('click', async (e) => {
+    e.preventDefault();
+    await api('POST', '/api/auth/logout', {}).catch(() => {});
+    state.user = null; route();
+  });
   f.addEventListener('submit', async (e) => {
     e.preventDefault();
     const err = document.getElementById('err');
-    const btn = f.querySelector('button');
-    btn.disabled = true;
     try {
-      const r = await api('POST', '/api/auth/name', { username: f.username.value });
-      state.user = r.user;
+      if (f.password.value !== f.password2.value) throw new Error('Las contraseñas no coinciden');
+      const r = await api('POST', '/api/auth/claim', { password: f.password.value });
+      state.user = { ...state.user, ...r.user, guest: false };
+      toast('Listo: tu cuenta ya tiene contraseña.', 'ok');
       route();
-    } catch (e2) {
-      err.innerHTML = `<div class="form-error">${esc(e2.message)}</div>`;
-      btn.disabled = false;
-    }
+    } catch (e2) { err.innerHTML = `<div class="form-error">${esc(e2.message)}</div>`; }
+  });
+}
+
+// ------------------------------------------------------------------ cuenta
+async function renderAccount() {
+  shell('account', '<h1>Cuenta</h1><div id="acc"><p class="muted">Cargando…</p></div>');
+  let a;
+  try { a = (await api('GET', '/api/account')).account; } catch (e) {
+    const box = document.getElementById('acc'); if (box) box.innerHTML = `<div class="form-error">${esc(e.message)}</div>`; return;
+  }
+  const box = document.getElementById('acc');
+  if (!box) return;
+  // períodos con la hora de este dispositivo
+  const now = new Date();
+  const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const weekStart = new Date(dayStart); weekStart.setDate(dayStart.getDate() - ((dayStart.getDay() + 6) % 7)); // semana desde el lunes
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const period = (from) => {
+    const rs = a.results.filter((r) => !from || new Date(r.at) >= from);
+    const won = rs.filter((r) => r.net > 0).reduce((x, r) => x + r.net, 0);
+    const lost = rs.filter((r) => r.net < 0).reduce((x, r) => x - r.net, 0);
+    return { won, lost, net: won - lost, n: rs.length };
+  };
+  const signed = (n) => `<b class="${n > 0 ? 'pos' : n < 0 ? 'neg' : ''}">${n > 0 ? '+' : n < 0 ? '−' : ''}${bs(Math.abs(n))}</b>`;
+  const card = (label, p) => `<div class="stat-card"><div class="stat-lbl">${label}</div><div class="stat-net">${signed(p.net)}</div>
+    <div class="stat-sub"><span class="pos">Ganado ${bs(p.won)}</span><span class="neg">Perdido ${bs(p.lost)}</span></div>
+    <div class="muted small">${p.n} ${p.n === 1 ? 'partida' : 'partidas'}</div></div>`;
+  // últimos 14 días
+  const days = [];
+  for (let i = 13; i >= 0; i--) { const d = new Date(dayStart); d.setDate(d.getDate() - i); days.push(d); }
+  const perDay = days.map((d) => { const e = new Date(d); e.setDate(e.getDate() + 1); return a.results.filter((r) => { const t = new Date(r.at); return t >= d && t < e; }).reduce((x, r) => x + r.net, 0); });
+  const maxAbs = Math.max(1, ...perDay.map(Math.abs));
+  const bars = perDay.map((v, i) => `<div class="bar-col" title="${days[i].toLocaleDateString('es')}: ${v >= 0 ? '+' : '−'}Bs ${Math.abs(v)}">
+    <div class="bar-up">${v > 0 ? `<i class="pos-bg" style="height:${(v / maxAbs) * 100}%"></i>` : ''}</div>
+    <div class="bar-down">${v < 0 ? `<i class="neg-bg" style="height:${(-v / maxAbs) * 100}%"></i>` : ''}</div>
+    <span>${days[i].getDate()}</span></div>`).join('');
+  const T = a.tournaments;
+  const since = new Date(a.memberSince);
+  box.innerHTML = `
+    <section class="card-panel hello">
+      <div class="avatar-big">${avatarSvg(state.user.avatar)}</div>
+      <div style="flex:1;min-width:180px">
+        <h2 style="margin:0">${esc(a.username)}</h2>
+        <div class="muted small">Código <span class="code-pill">${esc(a.code)}</span> · jugando desde ${since.toLocaleDateString('es', { day: 'numeric', month: 'long', year: 'numeric' })}</div>
+        <div class="muted small">Tu nombre en la mesa es fijo y no se puede cambiar.</div>
+      </div>
+    </section>
+    <h2>Resultados</h2>
+    <div class="stat-grid">${card('Hoy', period(dayStart))}${card('Esta semana', period(weekStart))}${card('Este mes', period(monthStart))}${card('Toda la historia', period(null))}</div>
+    <div class="card-panel" style="margin-top:.8em"><div class="stat-lbl">Últimos 14 días</div><div class="bars">${bars}</div></div>
+    <div class="stat-grid" style="margin-top:.8em">
+      <div class="stat-card"><div class="stat-lbl">🏆 Torneos ganados</div><div class="stat-net"><b>${T.won}</b> <span class="muted small">de ${T.played} jugados</span></div>
+        <div class="muted small">${T.podiums} en el podio · ${T.inMoney} con premio (${bs(T.prizes)} en premios)</div></div>
+      <div class="stat-card"><div class="stat-lbl">🃏 Manos</div><div class="stat-net"><b>${num(a.hands.won)}</b> <span class="muted small">ganadas de ${num(a.hands.played)}</span></div>
+        <div class="muted small">${a.hands.played ? Math.round((a.hands.won / a.hands.played) * 100) : 0}% de manos ganadas · ${a.totals.positive} de ${a.totals.sessions} partidas en positivo</div></div>
+      <div class="stat-card rival"><div class="stat-lbl">😈 Tu mayor rival</div>
+        ${a.rival ? `<div class="stat-net"><b>${esc(a.rival.username)}</b></div><div class="muted small">Es el que más te ganó: ${bs(a.rival.amount)} en ${a.rival.hands} ${a.rival.hands === 1 ? 'mano' : 'manos'}.</div>` : '<div class="muted small">Todavía nadie te ganó plata en mesas normales.</div>'}</div>
+      <div class="stat-card"><div class="stat-lbl">🎯 Al que más le ganaste</div>
+        ${a.victim ? `<div class="stat-net"><b>${esc(a.victim.username)}</b></div><div class="muted small">Le ganaste ${bs(a.victim.amount)} en ${a.victim.hands} ${a.victim.hands === 1 ? 'mano' : 'manos'}.</div>` : '<div class="muted small">Todavía no le ganaste plata a nadie en mesas normales.</div>'}</div>
+    </div>
+    ${a.best || a.worst ? `<div class="stat-grid" style="margin-top:.8em">
+      ${a.best ? `<div class="stat-card"><div class="stat-lbl">Mejor partida</div><div class="stat-net">${signed(a.best.net)}</div><div class="muted small">${esc(a.best.tableName)} · ${fmtDate(a.best.at)}</div></div>` : ''}
+      ${a.worst ? `<div class="stat-card"><div class="stat-lbl">Peor partida</div><div class="stat-net">${signed(a.worst.net)}</div><div class="muted small">${esc(a.worst.tableName)} · ${fmtDate(a.worst.at)}</div></div>` : ''}
+    </div>` : ''}
+    <h2>Últimas partidas</h2>
+    ${a.results.length ? `<div class="card-panel"><table class="t-table"><thead><tr><th>Fecha</th><th>Mesa</th><th class="num">Resultado</th></tr></thead><tbody>
+      ${a.results.slice(0, 15).map((r) => `<tr><td>${fmtDate(r.at)}</td><td><a href="/historial/${esc(r.id)}" data-link>${r.tournament ? '🏆 ' : ''}${esc(r.tableName)}</a>${r.tournament && r.place ? ` <span class="muted small">(${r.place}.º de ${r.entrants})</span>` : ''}${r.open ? ' <span class="badge live">en curso</span>' : ''}</td><td class="num">${signed(r.net)}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="muted">Todavía no jugaste ninguna partida.</p>'}
+    <p class="muted small">Los torneos cuentan premio + bono 7 y 2 − entrada. El rival se calcula con las manos de mesas normales (en los torneos las fichas no son Bs).</p>
+    <h2>Seguridad</h2>
+    <div class="card-panel">
+      <form id="pwf" novalidate class="grid2">
+        <input type="text" name="username" autocomplete="username" value="${esc(a.username)}" hidden>
+        <div><label for="cur">Contraseña actual</label><input id="cur" type="password" autocomplete="current-password"></div>
+        <div><label for="npw">Contraseña nueva</label><input id="npw" type="password" autocomplete="new-password"></div>
+        <div id="pwerr" style="grid-column:1/-1"></div>
+        <div class="row" style="grid-column:1/-1"><button class="btn">Cambiar contraseña</button><span class="spacer"></span><button type="button" class="btn danger" id="logout">Cerrar sesión</button></div>
+      </form>
+    </div>
+    ${changelogHtml()}`;
+  if (location.hash === '#novedades') document.getElementById('novedades').scrollIntoView({ block: 'start' });
+  document.getElementById('logout').addEventListener('click', async () => {
+    await api('POST', '/api/auth/logout', {}).catch(() => {});
+    state.user = null;
+    navigate('/');
+  });
+  document.getElementById('pwf').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const out = document.getElementById('pwerr');
+    try {
+      await api('POST', '/api/auth/password', { current: document.getElementById('cur').value, password: document.getElementById('npw').value });
+      out.innerHTML = '<div class="form-ok">Listo, cambiaste tu contraseña.</div>';
+      document.getElementById('cur').value = ''; document.getElementById('npw').value = '';
+    } catch (e2) { out.innerHTML = `<div class="form-error">${esc(e2.message)}</div>`; }
   });
 }
 
@@ -335,6 +530,7 @@ function openAvatarModal(onSaved) {
 async function renderLobby() {
   const u = state.user;
   shell('lobby', `
+    ${lobbyChangelog()}
     <section class="card-panel hello">
       <button class="avatar-big" id="my-avatar" title="Personalizar personaje" aria-label="Personalizar personaje">${avatarSvg(u.avatar)}</button>
       <div style="flex:1;min-width:180px">

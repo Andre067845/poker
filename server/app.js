@@ -6,6 +6,7 @@ const { Server } = require('socket.io');
 const { openDb } = require('./db');
 const { createAuth, UserError } = require('./auth');
 const { createHistory } = require('./history');
+const { accountStats } = require('./stats');
 const { TableManager } = require('./tables');
 const { startBackups } = require('./persist');
 const { PAYOUT_PRESETS } = require('./tournament');
@@ -85,6 +86,10 @@ function createApp(overrides = {}) {
   app.use((req, res, next) => {
     req.token = parseCookies(req.headers.cookie)[COOKIE];
     req.user = auth.userFromToken(req.token);
+    if (req.user) {
+      const renewed = auth.touchSession(req.token);
+      if (renewed) res.cookie(COOKIE, req.token, { httpOnly: true, sameSite: 'lax', secure: config.cookieSecure || req.secure, expires: new Date(renewed), path: '/' });
+    }
     next();
   });
 
@@ -95,7 +100,12 @@ function createApp(overrides = {}) {
       expires: new Date(expires), path: '/',
     });
   };
-  const requireUser = (req, res, next) => (req.user ? next() : res.status(401).json({ error: 'Tenés que iniciar sesión' }));
+  const requireUser = (req, res, next) => {
+    if (!req.user) return res.status(401).json({ error: 'Tenés que iniciar sesión' });
+    // Las cuentas de antes (solo con nombre) tienen que crear su contraseña para seguir.
+    if (req.user.guest) return res.status(403).json({ error: 'Creá una contraseña para tu cuenta para seguir jugando', needsPassword: true });
+    next();
+  };
   const wrap = (fn) => async (req, res) => {
     try { res.json((await fn(req, res)) ?? { ok: true }); } catch (e) {
       if (e.userFacing) return res.status(e.status || 400).json({ error: e.message });
@@ -105,20 +115,17 @@ function createApp(overrides = {}) {
   };
   const authLimiter = rateLimiter(30, 10 * 60 * 1000);
 
-  app.post('/api/auth/name', authLimiter, wrap((req, res) => {
-    const name = String((req.body || {}).username || '').trim();
-    const existing = db.prepare('SELECT * FROM users WHERE username = ?').get(name);
-    let user;
-    if (existing) {
-      // Volver con el mismo nombre (otro celular, o después de salir), salvo que esté jugando ahora mismo.
-      if (!existing.is_guest) throw new UserError('Ese nombre ya está en uso. Probá con otro.', 409);
-      if (tables.isUserOnline(existing.id)) throw new UserError('Ese nombre está conectado en este momento. Si sos vos, cerrá la otra pestaña o elegí otro nombre.', 409);
-      user = auth.publicUser(existing);
-    } else {
-      user = auth.enterWithName({ username: name });
-    }
+  // Desde la versión 1.01 ya no se entra solo con el nombre: hace falta contraseña.
+  app.post('/api/auth/name', (req, res) => res.status(410).json({ error: 'Ahora se entra con nombre y contraseña. Actualizá la página.' }));
+  app.post('/api/auth/check', authLimiter, wrap((req) => auth.checkName((req.body || {}).username)));
+  app.post('/api/auth/enter', authLimiter, wrap((req, res) => {
+    const { user, status } = auth.enter(req.body || {});
     setSessionCookie(req, res, user);
-    return { user };
+    return { user, status };
+  }));
+  app.post('/api/auth/password', authLimiter, requireUser, wrap((req) => {
+    const b = req.body || {};
+    auth.changePassword(req.user.id, b.current, b.password);
   }));
   app.post('/api/auth/register', authLimiter, wrap((req, res) => {
     const { user, recoveryCode } = auth.register(req.body || {});
@@ -134,7 +141,11 @@ function createApp(overrides = {}) {
     auth.destroySession(req.token);
     res.clearCookie(COOKIE, { path: '/' });
   }));
-  app.post('/api/auth/claim', authLimiter, requireUser, wrap((req) => auth.claimGuest(req.user.id, (req.body || {}).password)));
+  app.post('/api/auth/claim', authLimiter, wrap((req, res) => {
+    if (!req.user) throw new UserError('Tenés que iniciar sesión', 401);
+    const r = auth.claimGuest(req.user.id, (req.body || {}).password);
+    return { user: r.user };
+  }));
   app.post('/api/auth/recover', authLimiter, wrap((req, res) => {
     const { user, recoveryCode } = auth.recoverWithCode(req.body || {});
     setSessionCookie(req, res, user);
@@ -168,6 +179,7 @@ function createApp(overrides = {}) {
   }));
 
   // Historial
+  app.get('/api/account', requireUser, wrap((req) => ({ account: accountStats(db, req.user.id) })));
   app.get('/api/history', requireUser, wrap((req) => ({ sessions: history.listSessions(req.user.id) })));
   app.get('/api/history/:id', requireUser, wrap((req) => ({ session: history.sessionDetail(req.user.id, req.params.id) })));
 
@@ -185,7 +197,7 @@ function createApp(overrides = {}) {
   io.use((socket, next) => {
     const token = parseCookies(socket.handshake.headers.cookie)[COOKIE];
     const user = auth.userFromToken(token);
-    if (!user) return next(new Error('no-auth'));
+    if (!user || user.guest) return next(new Error('no-auth'));
     const origin = socket.handshake.headers.origin;
     if (origin) {
       try { if (new URL(origin).host !== socket.handshake.headers.host) return next(new Error('bad-origin')); } catch { return next(new Error('bad-origin')); }

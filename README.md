@@ -123,9 +123,26 @@ Además se probó en Chromium (Playwright) una partida completa entre una sesió
 - El creador inicia la partida; si el creador no está sentado, cualquier jugador sentado puede iniciarla (para que la mesa no quede bloqueada). Su desconexión no detiene el juego.
 - Si el servidor se reinicia a mitad de una mano, esa mano se anula y cada jugador recupera las fichas que tenía al empezarla (queda marcada como "anulada" en el historial).
 
-## Entrar solo con un nombre
+## Cuentas (desde la versión 1.01)
 
-Al abrir la web (o un enlace de invitación) solo se pide un **nombre**: sin contraseña ni correo. La sesión queda guardada en el navegador. Para volver desde otro celular, o después de tocar "Cambiar nombre", se escribe el mismo nombre: se puede entrar con él siempre que ese nombre no esté conectado jugando en ese momento.
+Se entra con **nombre y contraseña** (mínimo 4 caracteres, sin correo). Hay una sola pantalla: se escribe el nombre y la app dice qué falta.
+- **Nombre nuevo:** se crea la cuenta. El nombre queda fijo, es el que se ve en la mesa y no se puede cambiar.
+- **Nombre de antes** (de cuando se entraba solo con el nombre): se le pide **crear una contraseña** a quien entra con él y conserva la misma cuenta, con todo su historial, sus estadísticas y su personaje. Si en ese navegador ya tenía la sesión abierta, se le pide la contraseña nueva directamente. Al crearla se cierran las sesiones sin contraseña que quedaban abiertas en otros dispositivos.
+- **Nombre con contraseña:** se pide la contraseña.
+
+La sesión queda iniciada en el dispositivo (cookie HttpOnly de 365 días que se renueva sola con el uso), así que al abrir el enlace de una mesa se entra directo. Desde **Cuenta** se cambia la contraseña o se cierra la sesión.
+
+### Apartado «Cuenta»
+
+Muestra lo ganado, lo perdido y el neto de **hoy, esta semana (desde el lunes), este mes y toda la historia**, según la hora del dispositivo. También muestra un gráfico de los últimos 14 días, los torneos ganados, los podios y premios, las manos jugadas y ganadas, la mejor y la peor partida, las últimas partidas y:
+- **Mayor rival:** el que más plata le ganó al jugador, sumando mano por mano en mesas normales. Lo que se pierde en una mano se reparte entre los que la ganaron.
+- **Al que más le ganaste:** el que más plata le perdió al jugador, con la misma cuenta.
+
+El resultado de una mesa normal es lo que tiene al final menos todo lo que cargó. El de un torneo es premio + bono 7 y 2 − entrada.
+
+### Novedades y versión
+
+`public/changelog.js` tiene la versión actual (`VERSION`) y la lista de cambios. La versión nueva se muestra **abierta arriba de todo en el lobby** la primera vez que cada uno entra después de una actualización y después queda plegada. También aparece en la pantalla de ingreso y, con todas las versiones anteriores, al final de **Cuenta**. En cada actualización se sube el número (1.01 → 1.02 → …) y se agrega la entrada nueva arriba de todo.
 
 **El registro de cada partida se guarda siempre**: después de cada mano, de cada carga y al terminar la partida, el servidor manda a todos los de la mesa las cuentas (con cuánto entró cada uno, cada carga, con cuánto quedó y quién le paga a quién). Cada jugador guarda una copia en su propio dispositivo, así que el historial no se pierde aunque el servidor gratuito se reinicie y pierda sus datos. En "Historial de partidas" aparecen las del servidor y las guardadas en el dispositivo.
 

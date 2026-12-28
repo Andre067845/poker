@@ -1,7 +1,22 @@
 // Novedades de wakapoker. En cada actualización: subir VERSION y agregar la entrada nueva ARRIBA de todo.
-export const VERSION = '1.02';
+export const VERSION = '1.03';
 
 export const CHANGELOG = [
+  {
+    version: '1.03',
+    date: '2026-12-28',
+    title: 'Recompra solo sin fichas y mesa sin cosas tapadas',
+    changes: [
+      'La recompra del torneo aparece solo cuando perdés todas tus fichas. Mientras tengas fichas, no hay botón de recarga.',
+      'Al quedarte sin fichas elegís: 💵 Recomprar u 👀 Observar (quedás eliminado y seguís mirando la mesa).',
+      'Arreglado: después de tu turno la mesa ya no se desacomoda. En el celular la mesa vertical queda fija aunque cambie el panel de abajo.',
+      'Las cartas del que se retira vuelven al crupier en vez de caer encima de las cartas comunitarias.',
+      'Los jugadores retirados se ven apagados pero ya no transparentes.',
+      'Los mensajes del chat se ven siempre: van por encima de todo y, para los de arriba, debajo del jugador.',
+      'En el celular el chat se cierra solo al mandar un mensaje, así ves tu globo en la mesa.',
+      'Las fichas de las subidas ya no tapan al crupier ni a los jugadores, y ningún jugador queda debajo de las barras.',
+    ],
+  },
   {
     version: '1.02',
     date: '2026-12-28',

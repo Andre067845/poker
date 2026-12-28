@@ -793,3 +793,25 @@ input[readonly] { opacity: .75; }
 @media (max-width: 560px) { .bust-box .actions { width: 100%; } }
 .t-rebuy { background: #2b2312; border: 1px solid #6b5520; border-radius: 999px; padding: .1em .65em; }
 .t-rebuy b { color: var(--accent); }
+
+/* ---------- v1.03: nada tapa los mensajes, las apuestas ni a los jugadores */
+.bubble-anchor { position: absolute; width: 0; height: 0; z-index: 20; pointer-events: none; --gap: 60px; }
+.bubble-anchor .bubble { bottom: var(--gap); }
+.bubble-anchor .bubble.below { bottom: auto; top: var(--gap-below, 88px); }
+.bubble.below::after { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: #fff; }
+.bubble.to-right { left: -40px; transform: none; }
+.bubble.to-right::after { left: 40px; }
+.bubble.to-left { left: auto; right: -40px; transform: none; }
+.bubble.to-left::after { left: auto; right: 34px; transform: none; }
+.bubble.to-right, .bubble.to-left { animation: popSide .2s ease-out; }
+@media (max-width: 700px) { .bubble-anchor { --gap: 52px; --gap-below: 80px; } }
+/* en el celular vertical el crupier es más chico y sin cartel, para que entren las fichas del pozo */
+.table-area.tz.tzv-phone .dealer-fig { scale: .82; }
+.table-area.tz.tzv-phone .dealer-tag { display: none; }
+@keyframes popSide { from { opacity: 0; scale: .7; } to { opacity: 1; scale: 1; } }
+/* el que se retira se ve apagado, pero sin volverse transparente (no se ve el tapiz a través) */
+.seat.folded .seat-box { opacity: 1 !important; background: rgb(12, 18, 15); }
+.table-area.tz .seat.folded .seat-box { background: rgb(10, 10, 10); }
+.seat.folded .seat-box > *:not(.markers) { opacity: .5; }
+.seat.folded .figure, .seat.folded .hole { opacity: 1 !important; filter: grayscale(.7) brightness(.55); }
+.fly-card.muck.go { transform: translate(-50%, -50%) rotate(var(--rot, 200deg)) scale(.7); }

@@ -794,8 +794,8 @@ function manualHtml(stt) {
     <p>El que se queda sin fichas queda <b>eliminado</b> y se anota su puesto: el primero en caer es el último puesto. Si dos caen en la misma mano, queda mejor ubicado el que empezó la mano con más fichas.</p>
     <h4>5 bis. Recompras (si el torneo las tiene)</h4>
     <p>Durante los <b>primeros minutos de juego</b> que eligió el creador (por ejemplo 15), se puede <b>recomprar</b>: se paga <b>otra entrada completa</b> (el mismo monto que la entrada, ni más ni menos) y se reciben de nuevo las <b>fichas iniciales</b>. Arriba de la mesa se ve cuánto falta para que se cierren.</p>
-    <ul><li>Se puede recomprar si te quedaste <b>sin fichas</b> o con <b>menos fichas que las iniciales</b>. Si estás jugando una mano, la recompra se suma cuando termina.</li>
-      <li>Si te quedás sin fichas en ese período no quedás eliminado en el acto: tenés <b>1 minuto</b> para decidir si recomprás o te retirás. Si no recomprás, quedás eliminado.</li>
+    <ul><li>Solo se recompra cuando <b>perdés todas tus fichas</b>. Mientras tengas fichas, seguís jugando con las que tenés.</li>
+      <li>Al quedarte sin fichas en ese período te aparecen dos opciones: <b>Recomprar</b> o <b>Observar</b> (quedás eliminado y seguís mirando). Tenés <b>1 minuto</b> para elegir; si no elegís, pasás a observar.</li>
       <li><b>Toda la plata de las recompras va al pozo de premios.</b> Ejemplo: 8 × Bs 100 = Bs 800 y 2 recompras = <b>Bs 1.000</b>. Con 50/30/20: 1.º Bs 500 · 2.º Bs 300 · 3.º Bs 200.</li>
       <li>En las cuentas, cada recompra cuenta como otra entrada: resultado = premio + bono 7 y 2 − (entrada × (1 + recompras)).</li>
       <li>El tiempo de recompras se frena con la pausa, igual que las ciegas. Cuando termina, se avisa en el chat y el pozo queda fijo.</li></ul>
@@ -1148,7 +1148,6 @@ function renderTable(code, opts = {}) {
   }
 
   function applyState(s) {
-    requestAnimationFrame(fitArea);
     if (!s) return;
     st = s;
     chipUnit = !!s.table.tournament;
@@ -1159,14 +1158,17 @@ function renderTable(code, opts = {}) {
     const myTurn = s.hand && s.mySeat != null && s.hand.turnSeat === s.mySeat;
     if (myTurn && lastTurnSeat !== s.mySeat) { sounds.play('turn'); if (navigator.vibrate) navigator.vibrate(120); }
     lastTurnSeat = s.hand ? s.hand.turnSeat : null;
-    drawTable();
+    // primero el panel de abajo (cambia de alto según el turno) y después la mesa, con el espacio real
     drawPanel();
+    drawTable();
   }
 
   // ---------- dibujo de la mesa
   // Modo de dibujo: mesa verde normal, o tapiz de torneo horizontal (tzh) o vertical (tzv).
   function layoutMode() {
     if (!st || !st.table.tournament) return 'normal';
+    // Celular vertical: siempre el tapiz vertical (aunque el panel de abajo crezca en tu turno).
+    if (window.innerWidth < window.innerHeight && window.innerWidth < 820) return 'tzv';
     const stage = document.querySelector('.table-stage');
     if (!stage) return 'tzh';
     const r = stage.getBoundingClientRect();
@@ -1183,7 +1185,7 @@ function renderTable(code, opts = {}) {
   const TZ_CARDS_Y = 54.76;
   const posFor = (mode) => {
     if (mode === 'tzh') return { dealer: fp({ x: 23, y: 42 }), pile: fp({ x: 77, y: 50 }), muck: fp({ x: 50, y: 55 }) };
-    if (mode === 'tzv') return { dealer: fp({ x: 50, y: 19 }), pile: fp({ x: 50, y: 31 }), muck: fp({ x: 50, y: 45 }) };
+    if (mode === 'tzv') return { dealer: fp({ x: 50, y: 29 }), pile: fp({ x: 50, y: 38.5 }), muck: fp({ x: 50, y: 45 }) };
     return { dealer: { x: 50, y: 23 }, pile: { x: 50, y: 33.5 }, muck: { x: 50, y: 45 } };
   };
 
@@ -1195,7 +1197,15 @@ function renderTable(code, opts = {}) {
     const narrow = mode === 'tzv' || window.matchMedia('(max-width: 700px) and (orientation: portrait)').matches;
     let rx = narrow ? 39 : 44; let ry = narrow ? 44 : 38;
     if (mode !== 'normal') { rx = tzGeom.rx; ry = tzGeom.ry; }
-    return { x: 50 + rx * Math.cos(ang), y: 50 + ry * Math.sin(ang), ang };
+    let y = 50 + ry * Math.sin(ang);
+    // que ningún jugador quede tapado por la barra de arriba ni por el panel de abajo
+    const area = document.getElementById('area');
+    const H = area ? area.clientHeight : 0;
+    if (H > 0) {
+      const top = Math.min(30, (64 / H) * 100); const bottom = 100 - Math.min(30, (50 / H) * 100);
+      y = Math.max(top, Math.min(bottom, y));
+    }
+    return { x: 50 + rx * Math.cos(ang), y, ang };
   }
   function lastActionText(a) {
     if (!a) return '';
@@ -1228,7 +1238,10 @@ function renderTable(code, opts = {}) {
   }
 
   function betPos(p) {
-    if (layoutMode() !== 'tzh') return { x: 50 + (p.x - 50) * 0.6, y: 50 + (p.y - 50) * 0.56 };
+    const mode = layoutMode();
+    // en el tapiz vertical, el de arriba del todo apuesta al costado para no tapar al crupier
+    if (mode === 'tzv' && p.y < 35 && Math.abs(p.x - 50) < 6) return { x: p.x + 19, y: p.y + 13 };
+    if (mode !== 'tzh') return { x: 50 + (p.x - 50) * 0.6, y: 50 + (p.y - 50) * 0.56 };
     // en el tapiz horizontal, los de arriba y abajo apuestan al costado para no tapar el POT ni las cartas
     const side = Math.abs(p.x - 50) < 12 ? 8 : 0;
     return { x: 50 + (p.x - 50) * 0.62 + side, y: 50 + (p.y - 50) * (side ? 0.8 : 0.74) };
@@ -1404,6 +1417,7 @@ function renderTable(code, opts = {}) {
     const mode = layoutMode();
     const P = posFor(mode);
     area.classList.toggle('tz', mode !== 'normal');
+    area.classList.toggle('tzv-phone', mode === 'tzv' && area.clientWidth < 560);
     const n0 = st.table.maxPlayers;
     const hand0 = st.hand;
     const newHand = !!(hand0 && hand0.number !== lastHandNo);
@@ -1421,6 +1435,7 @@ function renderTable(code, opts = {}) {
 
     let html = '';
     let feltInner = '';
+    let bubbleHtml = '';
 
     // ---- cartas comunitarias y bote
     const board = h ? h.board : lr ? lr.board : [];
@@ -1540,7 +1555,6 @@ function renderTable(code, opts = {}) {
       else if (!h && !st.gameStarted) sub = s.ready ? '✓ Listo' : 'No está listo';
       else if (!h && s.stack === 0) sub = st.tournament ? 'Sin fichas' : 'Sin Bs';
       if (s.deciding) { sub = '💵 ¿Recompra?'; subCls = 'hl'; }
-      else if (s.tRebuyPending) sub = '💵 Recompra al terminar';
       if (s.leaving) sub = 'Se va al terminar la mano';
       let timer = '';
       if (isTurn && h.deadline) {
@@ -1549,9 +1563,11 @@ function renderTable(code, opts = {}) {
         timer = `<div class="timer ${left < 5000 ? 'low' : ''}" data-deadline="${h.deadline}" data-total="${total}"><i style="width:${(left / total) * 100}%"></i></div><div class="timer-num" data-deadline-num="${h.deadline}">${Math.ceil(left / 1000)} s</div>`;
       }
       const bub = bubbles.get(i);
-      const bubble = bub && bub.until > Date.now() ? `<div class="bubble">${esc(bub.text)}</div>` : '';
+      const bubOn = !!(bub && bub.until > Date.now());
+      const bubCls = `${p.y < 34 ? ' below' : ''}${p.x < 24 ? ' to-right' : p.x > 76 ? ' to-left' : ''}`;
+      // el globo va en su propia capa, por encima de todos los jugadores
+      if (bubOn) bubbleHtml += `<div class="bubble-anchor${bubCls}" style="left:${p.x}%;top:${p.y}%"><div class="bubble${bubCls}">${esc(bub.text)}</div></div>`;
       html += `<div class="${cls}" style="left:${p.x}%;top:${p.y}%">
-        ${bubble}
         ${figure}
         <div class="seat-box">
           <div class="markers">${marks}</div>
@@ -1570,7 +1586,7 @@ function renderTable(code, opts = {}) {
         html += `<div class="bet ${changed ? 'bet-in' : ''}" style="left:${bp.x}%;top:${bp.y}%">${betStack(s.bet)}<span class="bamt">${fmt(s.bet)}</span></div>`;
       }
     }
-    main.innerHTML = html;
+    main.innerHTML = html + bubbleHtml;
     nowShown.forEach((x) => shownSeats.add(x));
     // cartas comunitarias nuevas: del crupier al paño, boca abajo, y se dan vuelta
     const fresh = [...main.querySelectorAll('.card.flip-in[data-deal]')];
@@ -1594,8 +1610,8 @@ function renderTable(code, opts = {}) {
     for (const [seat, type] of pendingAnims) {
       const p = seatPos(seat, n0, st.mySeat);
       if (type === 'fold') {
-        fly(fx, p, { x: P.muck.x - 0.6, y: P.muck.y }, 'fly-card', 0, 440, 160);
-        fly(fx, p, { x: P.muck.x + 0.6, y: P.muck.y + 0.6 }, 'fly-card', 70, 440, 220);
+        fly(fx, p, { x: P.dealer.x - 0.6, y: P.dealer.y + 2 }, 'fly-card muck', 0, 420, 160);
+        fly(fx, p, { x: P.dealer.x + 0.6, y: P.dealer.y + 2.4 }, 'fly-card muck', 70, 420, 220);
       } else if (type !== 'check' && h) {
         const added = (curBets.get(seat) || 0) - (prevHandKey === handKey ? (prevBets.get(seat) || 0) : 0);
         const cols = chipColors(Math.max(added, 1), 5);
@@ -1639,6 +1655,8 @@ function renderTable(code, opts = {}) {
   async function sendChat(payload) {
     const r = await call('table:chat', payload);
     if (!r.ok) { toast(r.error, 'err'); return false; }
+    // en el celular el chat tapa la mesa: se cierra para que veas tu mensaje en el globo
+    if (window.innerWidth < 700 && st && st.mySeat != null) setChatOpen(false);
     return true;
   }
 
@@ -1665,7 +1683,11 @@ function renderTable(code, opts = {}) {
     }
     if (!mine) {
       sounds.play('chat');
-      if (!chatOpen) { unread++; updateBadge(); }
+      if (!chatOpen) {
+        unread++; updateBadge();
+        // quien no está sentado (mirando o eliminado) no tiene globo: se muestra un aviso arriba
+        if (m.seat == null && !m.system) toast(`💬 ${m.username}: ${m.text}`);
+      }
     }
   }
 
@@ -1773,8 +1795,8 @@ function renderTable(code, opts = {}) {
       const tt = st.tournament;
       panel.innerHTML = `<div class="bust-box">
         <div><div class="bust-title">😬 Te quedaste sin fichas</div>
-          <div class="muted small">Podés <b>recomprar por ${bs(tt.entry)}</b> y recibís ${num(tt.startingChips)} fichas. La recompra va entera al pozo de premios. Si no recomprás, quedás eliminado en <b data-ends-local="${Date.now() + rb.bustLeftMs}">${mmss(rb.bustLeftMs)}</b>.</div></div>
-        <div class="actions"><button class="btn primary" id="p-trebuy">💵 Recomprar · ${bs(tt.entry)}</button><button class="btn ghost" id="p-tdecline">Quedar eliminado</button></div>
+          <div class="muted small">Podés <b>recomprar por ${bs(tt.entry)}</b> y seguir con ${num(tt.startingChips)} fichas (va entera al pozo de premios), o <b>observar</b>: quedás eliminado y seguís mirando el torneo. Si no elegís, en <b data-ends-local="${Date.now() + rb.bustLeftMs}">${mmss(rb.bustLeftMs)}</b> pasás a observar.</div></div>
+        <div class="actions"><button class="btn primary" id="p-trebuy">💵 Recomprar · ${bs(tt.entry)}</button><button class="btn" id="p-tdecline">👀 Observar</button></div>
       </div>`;
       panel.classList.remove('my-turn');
       bindPanel(null);
@@ -1830,9 +1852,6 @@ function renderTable(code, opts = {}) {
   function extraButtons(me) {
     let b = '';
     if (!st.tournament && st.table.allowRebuy && me.stack + me.pendingRebuy < st.table.maxBuyin) b += '<button class="btn small" id="p-rebuy">Recargar</button>';
-    const rb = st.tournament && st.tournament.rebuy;
-    if (rb && rb.pending) b += '<button class="btn small" disabled>💵 Recompra al terminar la mano</button>';
-    else if (rb && rb.can) b += `<button class="btn small green" id="p-trebuy">💵 Recomprar · ${bs(st.tournament.entry)}</button>`;
     b += '<button class="btn small red" id="p-leave">Abandonar</button>';
     return b;
   }
@@ -1857,7 +1876,7 @@ function renderTable(code, opts = {}) {
       if (!r.ok) toast(r.error, 'err');
     });
     q('p-tdecline') && q('p-tdecline').addEventListener('click', async () => {
-      const ok = await confirmDialog('Quedar eliminado', 'Si no recomprás, quedás eliminado del torneo.', 'Quedar eliminado');
+      const ok = await confirmDialog('Observar', 'Quedás eliminado del torneo y seguís mirando la mesa.', 'Observar');
       if (!ok) return;
       const r = await call('table:t-decline');
       if (!r.ok) toast(r.error, 'err');
@@ -2039,6 +2058,20 @@ function renderTable(code, opts = {}) {
   const onResize = () => { fitArea(); pendingAnims.clear(); drawTable(); };
   fitArea();
   window.addEventListener('resize', onResize);
+  // Si cambia el espacio de la mesa (panel de abajo, barra del torneo, teclado), se redibuja todo junto:
+  // nunca queda el tapiz de un tamaño con los jugadores ubicados para otro.
+  let stageSize = '';
+  let stageRaf = 0;
+  const stageEl = document.querySelector('.table-stage');
+  const stageObs = window.ResizeObserver && stageEl ? new ResizeObserver(() => {
+    const r = stageEl.getBoundingClientRect();
+    const key = `${Math.round(r.width)}x${Math.round(r.height)}`;
+    if (key === stageSize) return;
+    stageSize = key;
+    cancelAnimationFrame(stageRaf);
+    stageRaf = requestAnimationFrame(() => { if (st) drawTable(); });
+  }) : null;
+  if (stageObs) stageObs.observe(stageEl);
   const beforeUnload = (e) => { if (st && st.hand && st.mySeat != null && st.seats[st.mySeat] && st.seats[st.mySeat].hasCards) { e.preventDefault(); e.returnValue = ''; } };
   window.addEventListener('beforeunload', beforeUnload);
 
@@ -2050,6 +2083,7 @@ function renderTable(code, opts = {}) {
     window.removeEventListener('pageshow', onVisible);
     clearTimeout(bubbleTimer);
     window.removeEventListener('resize', onResize);
+    if (stageObs) stageObs.disconnect();
     window.removeEventListener('beforeunload', beforeUnload);
     socket.emit('table:exit');
     socket.close();

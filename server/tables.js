@@ -182,9 +182,9 @@ class Room {
   _busts() { if (!this.ts.busts) this.ts.busts = {}; return this.ts.busts; }
   _pendingBusts() { return this.ts ? Object.keys(this.ts.busts || {}).length : 0; }
 
-  /** ¿Puede recomprar? Mientras dure el período, si tiene menos fichas que las iniciales (o se quedó sin fichas). */
+  /** ¿Puede recomprar? Solo el que perdió todas sus fichas, mientras dure el período. */
   _canTRebuy(seat) {
-    return !!(seat && this._rebuyOpen() && !seat.forfeit && !seat.tRebuyPending && seat.stack < this.tcfg.startingChips);
+    return !!(seat && this._rebuyOpen() && !seat.forfeit && seat.stack === 0 && this._busts()[seat.userId]);
   }
 
   /** Recompra: paga otra vez la entrada (va entera al pozo de premios) y recibe las fichas iniciales. */
@@ -199,17 +199,8 @@ class Room {
     const key = `trebuy:${this.session.id}:${user.id}:${requestId}`;
     if ((this.ts.rebuys || []).some((r) => r.key === key) || seat.tRebuyPending === key) return;
     if (!this._rebuyOpen()) throw new UserError('Ya terminó el período de recompras');
-    if (seat.tRebuyPending) throw new UserError('Ya pediste una recompra: se aplica al terminar la mano');
-    if (seat.stack >= this.tcfg.startingChips) throw new UserError(`Solo podés recomprar si tenés menos fichas que las iniciales (${this.tcfg.startingChips.toLocaleString('es')})`);
-    if (this._inHand(si) && !this.hand.player(si).folded && seat.stack > 0) {
-      // está jugando la mano: la recompra se suma cuando termina
-      seat.tRebuyPending = key;
-      this._systemChat(`💵 ${seat.username} pidió una recompra: se suma al terminar la mano.`);
-      this.broadcast();
-      return;
-    }
-    if (this._inHand(si)) seat.tRebuyPending = key; // se retiró de la mano: también se aplica al terminar
-    else this._applyTRebuy(seat, key);
+    if (seat.stack > 0 || !this._busts()[user.id]) throw new UserError('Solo se puede recomprar cuando te quedás sin fichas');
+    this._applyTRebuy(seat, key);
     this.broadcast();
   }
 
@@ -232,7 +223,7 @@ class Room {
     if (!this._handOpen()) this._scheduleNextHand(1500);
   }
 
-  /** El que se quedó sin fichas decide no recomprar: queda eliminado. */
+  /** El que se quedó sin fichas decide no recomprar (elige observar): queda eliminado y sigue mirando la mesa. */
   declineRebuy(user) {
     if (!this.tPlaying) return;
     const si = this.seatOf(user.id);
@@ -948,7 +939,7 @@ class Room {
         if (!s || !(s.stack === 0 || s.forfeit)) continue;
         if (!s.forfeit && this._rebuyOpen()) {
           this._busts()[s.userId] = Date.now() + (this.cfg.rebuyDecisionMs ?? 60000);
-          this._systemChat(`😬 ${s.username} se quedó sin fichas. Puede recomprar (Bs ${this.tcfg.entry}) o quedar eliminado.`);
+          this._systemChat(`😬 ${s.username} se quedó sin fichas. Puede recomprar (Bs ${this.tcfg.entry}) o quedarse a observar.`);
           continue;
         }
         out.push({ seat: p.seat, startStack: p.startStack, reason: s.stack === 0 ? 'sin fichas' : 'abandono' });

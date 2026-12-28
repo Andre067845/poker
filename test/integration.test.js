@@ -854,7 +854,7 @@ test('all-in: se muestran las cartas y se reparte el resto de a una calle', asyn
   assert.equal(sa.state.seats.filter(Boolean).reduce((s, x) => s + x.stack, 0), 80, 'las fichas no se pierden');
 });
 
-test('torneo con recompras: solo la entrada completa, van al pozo y vencen a los 15 minutos', async (t) => {
+test('torneo con recompras: solo al quedarse sin fichas, la entrada completa, van al pozo y vencen a los 15 minutos', async (t) => {
   const inst = createApp({ dbFile: ':memory:', resultDelayMs: 60, graceMs: 60000, sweepMs: 1000, rebuyDecisionMs: 1500, runoutMs: 20 });
   const base = `http://127.0.0.1:${await inst.listen(0)}`;
   const names = ['Andre', 'Benja', 'Caro'];
@@ -910,6 +910,13 @@ test('torneo con recompras: solo la entrada completa, van al pozo y vencen a los
   await play(() => bustIds().length > 0, 'alguien sin fichas');
   assert.equal(room.ts.eliminated.length, 0, 'en el período de recompras no se elimina en el acto');
   const first = bustIds()[0];
+  // con fichas (aunque sean menos que las iniciales) no se puede recomprar: solo el que perdió todo
+  for (const x of room.seats) if (x && x.stack > 0) {
+    const a = await sockOf(x.userId).call('table:t-rebuy', { requestId: rid() });
+    assert.equal(a.ok, false, 'con fichas no se recompra');
+    assert.match(a.error, /sin fichas/);
+    assert.equal(sockOf(x.userId).state.tournament.rebuy.can, false);
+  }
   const sf = sockOf(first);
   await until(() => sf.state.tournament.rebuy.bustLeftMs != null, 2000, 'aviso de recompra');
   const other = ss.find((x) => x !== sf);

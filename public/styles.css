@@ -703,7 +703,7 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 }
 
 /* ===== transiciones suaves al terminar una mano ===== */
-.ghost { pointer-events: none; z-index: 3; animation: ghostOut .55s ease-in both !important; }
+.fx-ghost { pointer-events: none; z-index: 3; animation: ghostOut .55s ease-in both !important; }
 @keyframes ghostOut { from { opacity: 1; } to { opacity: 0; transform: translateY(-6px) scale(.96); } }
 .result-banner.enter, .bonus-banner.enter { animation: bannerIn .6s cubic-bezier(.2,.8,.3,1) .35s both; }
 @keyframes bannerIn { from { opacity: 0; transform: translateY(8px) scale(.96); } to { opacity: 1; transform: none; } }
@@ -716,7 +716,7 @@ table.data td.num, table.data th.num { text-align: right; font-variant-numeric: 
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 @keyframes modalIn { from { opacity: 0; transform: translateY(12px) scale(.97); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
-  .pile .pchip.drop, .ghost, .result-banner.enter, .bonus-banner.enter, .seat.winner .seat-box, .bet.bet-in .bstack, .bet.bet-in .bamt, .modal, .modal-back { animation: none !important; }
+  .pile .pchip.drop, .fx-ghost, .result-banner.enter, .bonus-banner.enter, .seat.winner .seat-box, .bet.bet-in .bstack, .bet.bet-in .bamt, .modal, .modal-back { animation: none !important; }
 }
 
 /* tapiz vertical (celular parado): cartas comunitarias un poco más chicas para que no choquen con los jugadores */
@@ -783,3 +783,13 @@ input[readonly] { opacity: .75; }
   .bars { height: 100px; gap: 2px; }
   .bar-col span { font-size: .58rem; }
 }
+
+/* ---------- recompras del torneo (v1.02) */
+.bust-box { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; background: linear-gradient(100deg, #2b2312, var(--bg2) 70%); border: 1px solid #6b5520; border-radius: 12px; padding: 10px 12px; }
+.bust-box > div:first-child { flex: 1 1 280px; min-width: 0; }
+.bust-title { font-weight: 800; font-size: 1.05rem; margin-bottom: 2px; }
+.bust-box .actions { display: flex; gap: 8px; flex: 0 1 auto; flex-wrap: wrap; }
+.bust-box .actions .btn { flex: 1 1 auto; white-space: nowrap; }
+@media (max-width: 560px) { .bust-box .actions { width: 100%; } }
+.t-rebuy { background: #2b2312; border: 1px solid #6b5520; border-radius: 999px; padding: .1em .65em; }
+.t-rebuy b { color: var(--accent); }

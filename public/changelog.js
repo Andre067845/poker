@@ -1,7 +1,21 @@
 // Novedades de wakapoker. En cada actualización: subir VERSION y agregar la entrada nueva ARRIBA de todo.
-export const VERSION = '1.01';
+export const VERSION = '1.02';
 
 export const CHANGELOG = [
+  {
+    version: '1.02',
+    date: '2026-12-28',
+    title: 'Entrar solo con el nombre y recompras en torneos',
+    changes: [
+      'Se vuelve a entrar solo con el nombre, sin contraseña. Con el mismo nombre volvés a tu historial y tus estadísticas.',
+      'Las cuentas que ya tenían contraseña también entran solo con el nombre: no se perdió nada.',
+      'Sigue quedando guardado en el dispositivo: al abrir el link de una mesa entrás directo.',
+      'Torneos con recompras: en los primeros 15 minutos (o los que elija el creador) se puede recomprar pagando otra entrada completa y se reciben las fichas iniciales.',
+      'Cada recompra va entera al pozo y los premios suben solos.',
+      'Si te quedás sin fichas en ese tiempo, tenés 1 minuto para decidir si recomprás o quedás eliminado.',
+      'Las cuentas finales y el apartado Cuenta descuentan cada recompra como otra entrada.',
+    ],
+  },
   {
     version: '1.01',
     date: '2026-12-27',

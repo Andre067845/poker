@@ -39,7 +39,6 @@ async function api(method, path, body) {
   if (!res.ok) {
     const err = new Error(data.error || `Error ${res.status}`);
     err.status = res.status;
-    if (data.needsPassword && state.user) { state.user.guest = true; setTimeout(() => route(), 0); }
     throw err;
   }
   return data;
@@ -136,7 +135,6 @@ async function route() {
   }
   if (!state.user.avatar) await loadMe();
   if (!state.user) return renderAuth();
-  if (state.user.guest) { if (path.startsWith('/m/')) sessionStorage.setItem('afterLogin', path); return renderClaim(); }
   const after = sessionStorage.getItem('afterLogin');
   if (after) { sessionStorage.removeItem('afterLogin'); if (after !== path) return navigate(after, true); }
 
@@ -167,6 +165,7 @@ function shell(active, inner) {
     <div class="userchip">
       <span class="uname">${esc(u.username)}</span><span class="code-pill" title="Tu código de jugador">${esc(u.code)}</span>
       <button class="icon-btn" id="sound-toggle" title="Sonido" aria-label="Activar o desactivar sonido">${sounds.enabled ? '🔊' : '🔇'}</button>
+      <button class="btn small ghost" id="logout">Cambiar nombre</button>
     </div>
   </header>
   <main class="page">${inner}</main>
@@ -181,6 +180,12 @@ function bindShell() {
     st.textContent = sounds.enabled ? '🔊' : '🔇';
     if (sounds.enabled) sounds.play('check');
     toast(sounds.enabled ? 'Sonido activado' : 'Sonido desactivado');
+  });
+  const lo = document.getElementById('logout');
+  lo && lo.addEventListener('click', async () => {
+    await api('POST', '/api/auth/logout', {}).catch(() => {});
+    state.user = null;
+    navigate('/');
   });
 
 }
@@ -219,111 +224,35 @@ function renderAuth() {
       <div class="suits">♠<span class="r">♥</span>♣<span class="r">♦</span></div>
       <h1>wakapoker</h1>
       <p class="muted">Texas Hold'em en tiempo real con tus amigos.</p>
-      ${invited ? '<p class="form-ok">Te invitaron a una mesa. Iniciá sesión y te llevamos directo.</p>' : ''}
+      ${invited ? '<p class="form-ok">Te invitaron a una mesa. Escribí tu nombre y te llevamos directo.</p>' : ''}
     </div>
     <div class="card-panel">
-      <form id="f" novalidate autocomplete="on">
-        <label for="username">Tu nombre</label>
-        <input id="username" name="username" type="text" autocomplete="username" autocapitalize="words" maxlength="20" placeholder="El nombre que usás en la mesa" required>
-        <div id="pw-box" class="hidden">
-          <p class="small" id="pw-msg"></p>
-          <label for="password">Contraseña</label>
-          <input id="password" name="password" type="password" maxlength="200">
-          <div id="pw2-box" class="hidden">
-            <label for="password2">Repetí la contraseña</label>
-            <input id="password2" name="password2" type="password" autocomplete="new-password" maxlength="200">
-          </div>
-        </div>
+      <form id="f" novalidate>
+        <label for="username">¿Cómo te llamás?</label>
+        <input id="username" name="username" type="text" autocomplete="nickname" autocapitalize="words" maxlength="20" placeholder="Tu nombre en la mesa" required>
+        <div class="hint">Solo tu nombre, sin contraseña. Entre 3 y 20 caracteres.</div>
         <div id="err"></div>
-        <button class="btn primary block" style="margin-top:1em" id="go">Continuar</button>
+        <button class="btn primary block" style="margin-top:1em">Entrar</button>
       </form>
-      <p class="small" style="text-align:center;margin-top:.8em"><a href="#" id="other" class="hidden">Usar otro nombre</a></p>
-      <p class="muted small" style="text-align:center;margin-top:.4em">Tu sesión queda iniciada en este dispositivo.</p>
+      <p class="muted small" style="text-align:center;margin-top:1em">Si ya jugaste antes, escribí el mismo nombre: ahí están tu historial y tus estadísticas. Queda guardado en este dispositivo.</p>
     </div>
     ${changelogHtml({ compact: true })}
     <p class="disclaimer">La app no maneja dinero: solo lleva la cuenta de cada partida y muestra quién le paga a quién. v${VERSION}</p>
   </div></div>`;
   const f = document.getElementById('f');
-  const $ = (id) => document.getElementById(id);
-  let status = null;
-  const err = (m) => { $('err').innerHTML = m ? `<div class="form-error">${esc(m)}</div>` : ''; };
-  const reset = () => {
-    status = null; $('pw-box').classList.add('hidden'); $('other').classList.add('hidden');
-    $('username').readOnly = false; $('go').textContent = 'Continuar'; err('');
-  };
-  $('other').addEventListener('click', (e) => { e.preventDefault(); reset(); $('username').focus(); });
-  f.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = $('go');
-    btn.disabled = true; err('');
-    try {
-      if (!status) {
-        const r = await api('POST', '/api/auth/check', { username: f.username.value });
-        status = r.status;
-        f.username.value = r.username;
-        f.username.readOnly = true;
-        $('other').classList.remove('hidden');
-        $('pw-box').classList.remove('hidden');
-        const isNew = status !== 'login';
-        $('pw2-box').classList.toggle('hidden', !isNew);
-        $('password').autocomplete = isNew ? 'new-password' : 'current-password';
-        $('pw-msg').innerHTML = status === 'new'
-          ? `<b>Cuenta nueva.</b> Elegí una contraseña (mínimo 4 caracteres). Ojo: <b>${esc(r.username)}</b> va a ser tu nombre en la mesa y no se puede cambiar.`
-          : status === 'claim'
-            ? `<b>¡Hola de nuevo, ${esc(r.username)}!</b> Encontramos tu historial. Para protegerlo, creá una contraseña: desde ahora vas a entrar con ella y no se pierde nada.`
-            : `Ingresá tu contraseña, <b>${esc(r.username)}</b>.`;
-        btn.textContent = status === 'login' ? 'Entrar' : status === 'claim' ? 'Crear contraseña y entrar' : 'Crear cuenta';
-        $('password').focus();
-      } else {
-        if (status !== 'login' && f.password.value !== f.password2.value) throw new Error('Las contraseñas no coinciden');
-        const r = await api('POST', '/api/auth/enter', { username: f.username.value, password: f.password.value });
-        state.user = r.user;
-        if (r.status !== 'login') toast(r.status === 'claim' ? 'Listo: tu cuenta ya tiene contraseña y conservaste todo tu historial.' : '¡Cuenta creada!', 'ok');
-        route();
-      }
-    } catch (e2) {
-      err(e2.message);
-    } finally { btn.disabled = false; }
-  });
-}
-
-/** Cuenta de antes con la sesión todavía abierta: crear la contraseña sin volver a escribir el nombre. */
-function renderClaim() {
-  $app.innerHTML = `
-  <div class="auth-wrap"><div class="auth-box">
-    <div class="auth-hero"><div class="suits">♠<span class="r">♥</span>♣<span class="r">♦</span></div><h1>wakapoker</h1></div>
-    <div class="card-panel">
-      <h2 style="margin-top:0">Creá tu contraseña, ${esc(state.user.username)}</h2>
-      <p class="muted small">Desde la versión ${VERSION} se entra con nombre y contraseña. Tu nombre y todo tu historial quedan como están.</p>
-      <form id="f" novalidate>
-        <input type="text" name="username" autocomplete="username" value="${esc(state.user.username)}" hidden>
-        <label for="password">Contraseña nueva</label>
-        <input id="password" name="password" type="password" autocomplete="new-password" maxlength="200" required>
-        <label for="password2">Repetí la contraseña</label>
-        <input id="password2" name="password2" type="password" autocomplete="new-password" maxlength="200" required>
-        <div id="err"></div>
-        <button class="btn primary block" style="margin-top:1em">Guardar y seguir</button>
-      </form>
-      <p class="small" style="text-align:center;margin-top:1em"><a href="#" id="notme">No soy ${esc(state.user.username)}</a></p>
-    </div>
-    ${changelogHtml({ compact: true })}
-  </div></div>`;
-  const f = document.getElementById('f');
-  document.getElementById('notme').addEventListener('click', async (e) => {
-    e.preventDefault();
-    await api('POST', '/api/auth/logout', {}).catch(() => {});
-    state.user = null; route();
-  });
   f.addEventListener('submit', async (e) => {
     e.preventDefault();
     const err = document.getElementById('err');
+    const btn = f.querySelector('button');
+    btn.disabled = true;
     try {
-      if (f.password.value !== f.password2.value) throw new Error('Las contraseñas no coinciden');
-      const r = await api('POST', '/api/auth/claim', { password: f.password.value });
-      state.user = { ...state.user, ...r.user, guest: false };
-      toast('Listo: tu cuenta ya tiene contraseña.', 'ok');
+      const r = await api('POST', '/api/auth/name', { username: f.username.value });
+      state.user = r.user;
       route();
-    } catch (e2) { err.innerHTML = `<div class="form-error">${esc(e2.message)}</div>`; }
+    } catch (e2) {
+      err.innerHTML = `<div class="form-error">${esc(e2.message)}</div>`;
+      btn.disabled = false;
+    }
   });
 }
 
@@ -368,7 +297,6 @@ async function renderAccount() {
       <div style="flex:1;min-width:180px">
         <h2 style="margin:0">${esc(a.username)}</h2>
         <div class="muted small">Código <span class="code-pill">${esc(a.code)}</span> · jugando desde ${since.toLocaleDateString('es', { day: 'numeric', month: 'long', year: 'numeric' })}</div>
-        <div class="muted small">Tu nombre en la mesa es fijo y no se puede cambiar.</div>
       </div>
     </section>
     <h2>Resultados</h2>
@@ -393,94 +321,8 @@ async function renderAccount() {
       ${a.results.slice(0, 15).map((r) => `<tr><td>${fmtDate(r.at)}</td><td><a href="/historial/${esc(r.id)}" data-link>${r.tournament ? '🏆 ' : ''}${esc(r.tableName)}</a>${r.tournament && r.place ? ` <span class="muted small">(${r.place}.º de ${r.entrants})</span>` : ''}${r.open ? ' <span class="badge live">en curso</span>' : ''}</td><td class="num">${signed(r.net)}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="muted">Todavía no jugaste ninguna partida.</p>'}
     <p class="muted small">Los torneos cuentan premio + bono 7 y 2 − entrada. El rival se calcula con las manos de mesas normales (en los torneos las fichas no son Bs).</p>
-    <h2>Seguridad</h2>
-    <div class="card-panel">
-      <form id="pwf" novalidate class="grid2">
-        <input type="text" name="username" autocomplete="username" value="${esc(a.username)}" hidden>
-        <div><label for="cur">Contraseña actual</label><input id="cur" type="password" autocomplete="current-password"></div>
-        <div><label for="npw">Contraseña nueva</label><input id="npw" type="password" autocomplete="new-password"></div>
-        <div id="pwerr" style="grid-column:1/-1"></div>
-        <div class="row" style="grid-column:1/-1"><button class="btn">Cambiar contraseña</button><span class="spacer"></span><button type="button" class="btn danger" id="logout">Cerrar sesión</button></div>
-      </form>
-    </div>
     ${changelogHtml()}`;
   if (location.hash === '#novedades') document.getElementById('novedades').scrollIntoView({ block: 'start' });
-  document.getElementById('logout').addEventListener('click', async () => {
-    await api('POST', '/api/auth/logout', {}).catch(() => {});
-    state.user = null;
-    navigate('/');
-  });
-  document.getElementById('pwf').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const out = document.getElementById('pwerr');
-    try {
-      await api('POST', '/api/auth/password', { current: document.getElementById('cur').value, password: document.getElementById('npw').value });
-      out.innerHTML = '<div class="form-ok">Listo, cambiaste tu contraseña.</div>';
-      document.getElementById('cur').value = ''; document.getElementById('npw').value = '';
-    } catch (e2) { out.innerHTML = `<div class="form-error">${esc(e2.message)}</div>`; }
-  });
-}
-
-/** Muestra el código de recuperación y espera a que el usuario confirme que lo guardó. */
-function showRecoveryCode(code, intro = '') {
-  return new Promise((resolve) => {
-    const root = document.getElementById('modal-root');
-    const back = document.createElement('div');
-    back.className = 'modal-back';
-    back.innerHTML = `<div class="modal" role="dialog" aria-modal="true">
-      ${intro ? `<p>${esc(intro)}</p>` : ''}
-      <h2>Tu código de recuperación</h2>
-      <p class="muted small">Como no usamos correo, este código es la <b>única forma de recuperar tu cuenta</b> si olvidás la contraseña. Guardalo en un lugar seguro (por ejemplo, sacale una captura). No se lo des a nadie: no lo vas a volver a ver.</p>
-      <div class="recovery-code mono">${esc(code)}</div>
-      <div class="row" style="justify-content:flex-start"><button class="btn" id="rc-copy">Copiar código</button></div>
-      <label class="check"><input type="checkbox" id="rc-ok"> Ya lo guardé</label>
-      <div class="row"><button class="btn primary" id="rc-done" disabled>Continuar</button></div>
-    </div>`;
-    root.appendChild(back);
-    const ok = back.querySelector('#rc-ok');
-    const done = back.querySelector('#rc-done');
-    back.querySelector('#rc-copy').addEventListener('click', () => copyText(code));
-    ok.addEventListener('change', () => { done.disabled = !ok.checked; });
-    done.addEventListener('click', () => { back.remove(); resolve(); });
-  });
-}
-
-function renderForgot() {
-  const box = document.getElementById('auth-form');
-  box.innerHTML = `
-    <h2>Recuperar la cuenta</h2>
-    <p class="muted small">Ingresá tu usuario y el código de recuperación que te mostramos al crear la cuenta.</p>
-    <form id="f" novalidate>
-      <label for="username">Nombre de usuario</label>
-      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" required>
-      <label for="recoveryCode">Código de recuperación</label>
-      <input id="recoveryCode" name="recoveryCode" type="text" class="mono" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX-XXXX-XXXX" required>
-      <label for="password">Contraseña nueva</label>
-      <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" required>
-      <label for="password2">Repetí la contraseña nueva</label>
-      <input id="password2" name="password2" type="password" autocomplete="new-password" required>
-      <div id="err"></div>
-      <button class="btn primary block" style="margin-top:1em">Cambiar contraseña</button>
-    </form>
-    <p class="small" style="text-align:center;margin-top:1em"><a href="#" id="back">Volver a iniciar sesión</a></p>
-    <p class="muted small" style="text-align:center">Si perdiste el código y la contraseña, no hay forma de recuperar la cuenta: creá una nueva.</p>`;
-  document.getElementById('back').addEventListener('click', (e) => { e.preventDefault(); renderAuth('login'); });
-  const f = document.getElementById('f');
-  f.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const d = Object.fromEntries(new FormData(f));
-    const err = document.getElementById('err');
-    if (d.password !== d.password2) { err.innerHTML = '<div class="form-error">Las contraseñas no coinciden</div>'; return; }
-    delete d.password2;
-    try {
-      const r = await api('POST', '/api/auth/recover', d);
-      state.user = r.user;
-      await showRecoveryCode(r.recoveryCode, 'Listo, cambiaste tu contraseña. El código anterior ya no sirve: este es tu código nuevo.');
-      route();
-    } catch (e2) {
-      err.innerHTML = `<div class="form-error">${esc(e2.message)}</div>`;
-    }
-  });
 }
 
 // ------------------------------------------------------------------ personaje
@@ -800,6 +642,9 @@ function renderCreateTournament() {
             <div class="hint">Si alguien gana una mano con 7 y 2, cada uno de los demás jugadores de esa mano le debe Bs 1 (va a las cuentas, no cambia las fichas).</div></div>
           <div><label for="tturn">Tiempo para jugar cada turno (segundos)</label><input id="tturn" type="number" inputmode="numeric" min="10" max="300" value="30"></div>
         </div>
+        <label>¿Se puede recomprar al principio?</label>
+        <div class="chips-row" id="trebuy-q">${[[0, 'No'], [10, '10 min'], [15, '15 min'], [20, '20 min'], [30, '30 min']].map(([m, l]) => `<button type="button" class="chip ${m === 15 ? 'active' : ''}" data-rebuy="${m}">${m ? `Primeros ${l}` : 'Sin recompras'}</button>`).join('')}</div>
+        <div class="hint" id="trebuy-hint"></div>
 
         <div class="t-summary" id="tsummary"></div>
         <div id="err"></div>
@@ -808,12 +653,12 @@ function renderCreateTournament() {
     </section>`);
 
   const $ = (id) => document.getElementById(id);
-  let blindMode = 'both'; let bonus72 = false; let paid = 3; let presetIdx = 0; let custom = null;
+  let blindMode = 'both'; let bonus72 = false; let paid = 3; let presetIdx = 0; let custom = null; let rebuyMinutes = 15;
   const cfg = () => ({
     name: $('tname').value, maxPlayers: Number($('tmax').value), entry: Number($('tentry').value),
     startingChips: Number($('tchips').value), blindMode, smallBlind: Number($('tsb').value),
     bigBlind: blindMode === 'both' ? Number($('tbb').value) : 0, levelMinutes: Number($('tlevel').value),
-    turnSeconds: Number($('tturn').value), bonus72, payouts: currentPayouts(),
+    turnSeconds: Number($('tturn').value), bonus72, payouts: currentPayouts(), rebuyMinutes,
   });
   function currentPayouts() { return presetIdx === 'custom' ? (custom || []) : PAYOUT_PRESETS[paid][presetIdx]; }
 
@@ -864,6 +709,11 @@ function renderCreateTournament() {
         <div class="${sum === 100 ? 'muted' : 'neg'} small">Suma: ${sum}% ${sum === 100 ? '✓' : '(tiene que dar 100%)'}</div>`;
       $('tcustom').querySelectorAll('[data-cpct]').forEach((inp) => inp.addEventListener('change', () => { custom[Number(inp.dataset.cpct)] = Number(inp.value); update(); }));
     }
+    // recompras
+    document.querySelectorAll('[data-rebuy]').forEach((b) => b.classList.toggle('active', Number(b.dataset.rebuy) === rebuyMinutes));
+    $('trebuy-hint').innerHTML = rebuyMinutes
+      ? `Durante los primeros <b>${rebuyMinutes} minutos</b> de juego, el que se queda sin fichas (o con menos de las iniciales) puede <b>recomprar pagando otra entrada de ${bs(c.entry || 0)}</b> y recibe ${num(c.startingChips || 0)} fichas. Cada recompra se suma entera al pozo de premios.`
+      : 'Una vez eliminado, no se vuelve a entrar.';
     // resumen
     const pcts = currentPayouts();
     const amts = prizeAmountsClient(pool, pcts.map((x) => Number(x) || 0));
@@ -872,7 +722,8 @@ function renderCreateTournament() {
       <li>Cada uno arranca con <b>${num(c.startingChips || 0)}</b> fichas</li>
       <li>Ciegas: ${blindMode === 'both' ? `<b>${num(c.smallBlind || 0)} / ${num(c.bigBlind || 0)}</b>` : `<b>solo SB ${num(c.smallBlind || 0)}</b>`} al empezar, suben cada <b>${c.levelMinutes || 0} min</b></li>
       <li>Premios: ${amts.map((a, k) => `${place(k + 1)} <b>${bs(a)}</b>`).join(' · ')}</li>
-      <li>Bono 7 y 2: <b>${bonus72 ? 'sí (Bs 1 de cada jugador)' : 'no'}</b> · ${c.turnSeconds || 0} s por turno · sin recargas</li></ul>`;
+      <li>Recompras: <b>${rebuyMinutes ? `en los primeros ${rebuyMinutes} min, por ${bs(c.entry || 0)} (van al pozo)` : 'no'}</b></li>
+      <li>Bono 7 y 2: <b>${bonus72 ? 'sí (Bs 1 de cada jugador)' : 'no'}</b> · ${c.turnSeconds || 0} s por turno</li></ul>`;
   }
   function fmtMin(m) { return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`; }
 
@@ -884,6 +735,7 @@ function renderCreateTournament() {
     if (blindMode === 'sb' && Number($('tsb').value) >= 10) $('tsb').value = 10;
     update();
   }));
+  document.querySelectorAll('[data-rebuy]').forEach((b) => b.addEventListener('click', () => { rebuyMinutes = Number(b.dataset.rebuy); update(); }));
   document.querySelectorAll('[data-t72]').forEach((b) => b.addEventListener('click', () => {
     bonus72 = b.dataset.t72 === '1';
     document.querySelectorAll('[data-t72]').forEach((x) => { x.classList.toggle('active', x === b); x.setAttribute('aria-checked', String(x === b)); });
@@ -915,6 +767,7 @@ function manualHtml(stt) {
       <li>Entrada: <b>${bs(tt.entry)}</b> por jugador. Pozo${tt.status === 'registro' ? ' por ahora' : ''}: <b>${bs(tt.pool)}</b> (${tt.entrants} jugadores).</li>
       <li>Premios: ${tt.prizes.map((a, k) => `${place(k + 1)} <b>${bs(a)}</b> (${tt.payouts[k]}%)`).join(' · ')}.</li>
       <li>Fichas iniciales: <b>${num(tt.startingChips)}</b>. Las ciegas suben cada <b>${tt.levelMinutes} minutos</b>.</li>
+      <li>Recompras: <b>${tt.rebuy ? `sí, en los primeros ${tt.rebuy.minutes} minutos (${bs(tt.entry)} cada una)${tt.rebuy.count ? ` · van ${tt.rebuy.count}` : ''}` : 'no'}</b>.</li>
       <li>Bono 7 y 2: <b>${tt.bonus72 ? 'sí' : 'no'}</b>.</li></ul>
       <table class="t-table"><thead><tr><th>Nivel</th><th>Ciegas</th><th>Desde el minuto</th></tr></thead><tbody>
       ${tt.levels.slice(0, 12).map((l, i) => `<tr class="${l.level === tt.level && tt.status === 'jugando' ? 'now' : ''}"><td>${l.level}</td><td>${blindLbl(l)}</td><td>${i * tt.levelMinutes}</td></tr>`).join('')}
@@ -926,7 +779,7 @@ function manualHtml(stt) {
     <h4>1. Cómo funciona</h4>
     <p>Cada jugador paga la <b>entrada</b> en Bs y recibe la <b>misma cantidad de fichas</b>. Las fichas solo sirven dentro del torneo: no son Bs. Se juega Texas Hold'em No Limit normal hasta que <b>uno se queda con todas las fichas</b>.</p>
     <h4>2. El pozo de premios</h4>
-    <p>El pozo es la suma de todas las entradas. Ejemplo: 8 jugadores × Bs 100 = <b>Bs 800</b>. Al empezar el torneo se fija con los jugadores que entraron de verdad.</p>
+    <p>El pozo es la suma de todas las entradas. Ejemplo: 8 jugadores × Bs 100 = <b>Bs 800</b>. Al empezar el torneo se fija con los jugadores que entraron de verdad. Si hay recompras, cada una suma otra entrada al pozo y los premios suben.</p>
     <h4>3. Cómo se reparte</h4>
     <p>Cobran los mejores puestos según los porcentajes elegidos al crear el torneo. Con un pozo de Bs 800:</p>
     <ul><li><b>50 / 30 / 20</b> → 1.º Bs 400 · 2.º Bs 240 · 3.º Bs 160</li>
@@ -938,7 +791,14 @@ function manualHtml(stt) {
     <p>El torneo tiene <b>niveles</b>. Cada nivel dura los minutos elegidos y al terminar las ciegas suben (por ejemplo 10/20 → 15/30 → 20/40 → 30/60…). La subida <b>rige desde la mano siguiente</b>, nunca a mitad de una mano. Arriba de la mesa se ve el nivel actual, cuánto falta y las próximas ciegas. Así el torneo no se hace eterno: cada vez cuesta más esperar.</p>
     <p>Con <b>"Solo SB"</b>, solo la pone el jugador a la izquierda del dealer y es la que sube en cada nivel.</p>
     <h4>5. Eliminación y puestos</h4>
-    <p>El que se queda sin fichas queda <b>eliminado</b> y se anota su puesto: el primero en caer es el último puesto. Si dos caen en la misma mano, queda mejor ubicado el que empezó la mano con más fichas. No hay recargas: una vez eliminado, no se vuelve a entrar.</p>
+    <p>El que se queda sin fichas queda <b>eliminado</b> y se anota su puesto: el primero en caer es el último puesto. Si dos caen en la misma mano, queda mejor ubicado el que empezó la mano con más fichas.</p>
+    <h4>5 bis. Recompras (si el torneo las tiene)</h4>
+    <p>Durante los <b>primeros minutos de juego</b> que eligió el creador (por ejemplo 15), se puede <b>recomprar</b>: se paga <b>otra entrada completa</b> (el mismo monto que la entrada, ni más ni menos) y se reciben de nuevo las <b>fichas iniciales</b>. Arriba de la mesa se ve cuánto falta para que se cierren.</p>
+    <ul><li>Se puede recomprar si te quedaste <b>sin fichas</b> o con <b>menos fichas que las iniciales</b>. Si estás jugando una mano, la recompra se suma cuando termina.</li>
+      <li>Si te quedás sin fichas en ese período no quedás eliminado en el acto: tenés <b>1 minuto</b> para decidir si recomprás o te retirás. Si no recomprás, quedás eliminado.</li>
+      <li><b>Toda la plata de las recompras va al pozo de premios.</b> Ejemplo: 8 × Bs 100 = Bs 800 y 2 recompras = <b>Bs 1.000</b>. Con 50/30/20: 1.º Bs 500 · 2.º Bs 300 · 3.º Bs 200.</li>
+      <li>En las cuentas, cada recompra cuenta como otra entrada: resultado = premio + bono 7 y 2 − (entrada × (1 + recompras)).</li>
+      <li>El tiempo de recompras se frena con la pausa, igual que las ciegas. Cuando termina, se avisa en el chat y el pozo queda fijo.</li></ul>
     <p>La <b>burbuja</b> es el momento en que el próximo eliminado se va sin premio (por ejemplo, cuando quedan 4 y cobran 3). Se avisa en el chat.</p>
     <h4>6. Abandonar o desconectarse</h4>
     <p>Si alguien <b>abandona</b>, queda eliminado en ese momento. Si se <b>desconecta</b>, sigue en el torneo: cuando le toca, pasa si puede y si no se retira de la mano, y va pagando las ciegas. Puede volver a entrar con el link y seguir jugando con lo que le quede.</p>
@@ -947,7 +807,7 @@ function manualHtml(stt) {
     <h4>8. Bono 7 y 2 (si está activado)</h4>
     <p>Si alguien gana una mano teniendo 7 y 2, cada uno de los demás jugadores de esa mano le debe <b>Bs 1</b>. No cambia las fichas: se suma en las cuentas finales.</p>
     <h4>9. Al terminar</h4>
-    <p>Cuando queda uno, aparece el <b>podio</b> con los premios y las cuentas de <b>quién le paga a quién</b>: el resultado de cada uno es <b>premio + bono 7 y 2 − entrada</b>. Todo queda guardado en el historial de partidas.</p>
+    <p>Cuando queda uno, aparece el <b>podio</b> con los premios y las cuentas de <b>quién le paga a quién</b>: el resultado de cada uno es <b>premio + bono 7 y 2 − entradas pagadas</b> (la entrada más las recompras). Todo queda guardado en el historial de partidas.</p>
     <h4>10. Otras herramientas</h4>
     <p>El creador puede abrir una <b>votación para expulsar</b> a un jugador desde el chat (se decide con el 70%). En un torneo, el expulsado queda eliminado.</p>
   </div>`;
@@ -1052,6 +912,7 @@ function renderJoinTournament(code, t) {
         <dt>Premios (si se llena)</dt><dd>${tt.estimatedPrizes.map((a, k) => `${place(k + 1)} ${bs(a)}`).join(' · ')}</dd>
         <dt>Fichas iniciales</dt><dd>${num(tt.startingChips)}</dd>
         <dt>Ciegas</dt><dd>${blindLbl(tt.levels[0])} al empezar · suben cada ${tt.levelMinutes} min</dd>
+        <dt>Recompras</dt><dd>${tt.rebuyMinutes ? `En los primeros ${tt.rebuyMinutes} min, por ${bs(tt.entry)} (van al pozo)` : 'No'}</dd>
         <dt>Bono 7 y 2</dt><dd>${tt.bonus72 ? 'Sí (Bs 1 de cada jugador)' : 'No'}</dd>
         <dt>Estado</dt><dd>${started ? 'El torneo ya empezó' : 'Inscripción abierta'}</dd>
       </dl>
@@ -1211,13 +1072,14 @@ function renderTable(code, opts = {}) {
     tbarKey = key;
     let html;
     if (tt.status === 'registro') {
-      html = `<span class="t-chip">🏆 Torneo · inscripción abierta</span><span>Inscriptos <b>${tt.entrants}</b></span><span>Entrada <b>${bs(tt.entry)}</b></span><span>Pozo <b>${bs(tt.pool)}</b></span><span>Fichas <b>${num(tt.startingChips)}</b></span><span>Ciegas <b>${blindLbl(tt.levels[0])}</b> · suben cada ${tt.levelMinutes} min</span>`;
+      html = `<span class="t-chip">🏆 Torneo · inscripción abierta</span><span>Inscriptos <b>${tt.entrants}</b></span><span>Entrada <b>${bs(tt.entry)}</b></span>${tt.rebuy ? `<span>💵 Recompras los primeros <b>${tt.rebuy.minutes} min</b></span>` : ''}<span>Pozo <b>${bs(tt.pool)}</b></span><span>Fichas <b>${num(tt.startingChips)}</b></span><span>Ciegas <b>${blindLbl(tt.levels[0])}</b> · suben cada ${tt.levelMinutes} min</span>`;
     } else if (tt.status === 'jugando') {
       html = `<span class="t-chip">${tt.paused ? '⏸️ En pausa' : `🏆 Nivel ${tt.level}`}</span>
         <span>Ciegas <b>${blindLbl(tt)}</b></span>
         <span>${tt.next ? `Suben en <b data-level-ends="${tt.levelEndsAt || ''}" data-level-left="${tt.levelLeftMs}">${mmss(tt.levelLeftMs)}</b> a ${blindLbl(tt.next)}` : 'Último nivel'}</span>
         <span>Quedan <b>${tt.alive}</b> de ${tt.entrants}</span>
-        <span>Pozo <b>${bs(tt.pool)}</b></span>
+        <span>Pozo <b>${bs(tt.pool)}</b>${tt.rebuy && tt.rebuy.count ? ` <span class="muted small">(${tt.rebuy.count} ${tt.rebuy.count === 1 ? 'recompra' : 'recompras'})</span>` : ''}</span>
+        ${tt.rebuy && tt.rebuy.open ? `<span class="t-rebuy">💵 Recompras ${tt.paused ? 'en pausa' : `cierran en <b data-ends="${tt.rebuy.endsAt || ''}">${mmss(tt.rebuy.leftMs)}</b>`}</span>` : ''}
         <span class="t-prizes">${tt.prizes.map((a, k) => `${place(k + 1)} ${bs(a)}`).join(' · ')}</span>
         ${st.isOwner ? `<button type="button" class="btn small" id="t-pause">${tt.paused ? '▶️ Reanudar' : '⏸️ Pausar'}</button>` : ''}`;
     } else {
@@ -1233,6 +1095,8 @@ function renderTable(code, opts = {}) {
     if (man && !man.classList.contains('hidden')) man.innerHTML = manualHtml(st);
   }
   function tickLevel() {
+    document.querySelectorAll('[data-ends]').forEach((x) => { if (x.dataset.ends) x.textContent = mmss(Number(x.dataset.ends) - (Date.now() + clockOffset)); });
+    document.querySelectorAll('[data-ends-local]').forEach((x) => { x.textContent = mmss(Number(x.dataset.endsLocal) - Date.now()); });
     const el = document.querySelector('[data-level-ends]');
     if (!el || !el.dataset.levelEnds) return;
     el.textContent = mmss(Number(el.dataset.levelEnds) - (Date.now() + clockOffset));
@@ -1525,7 +1389,7 @@ function renderTable(code, opts = {}) {
       const r = el.getBoundingClientRect();
       if (!r.width) return;
       const g = el.cloneNode(true);
-      g.classList.add('ghost');
+      g.classList.add('fx-ghost');
       Object.assign(g.style, { position: 'absolute', left: `${r.left - base.left}px`, top: `${r.top - base.top}px`, width: `${r.width}px`, height: `${r.height}px`, margin: '0', animationDelay: '0ms' });
       fx.appendChild(g);
       setTimeout(() => g.remove(), 700);
@@ -1675,6 +1539,8 @@ function renderTable(code, opts = {}) {
       else if (!h && winSeats.has(i)) { const w = lr.winners.find((x) => x.seat === i); sub = `Ganó ${fmt(w.amount)}`; subCls = 'hl'; }
       else if (!h && !st.gameStarted) sub = s.ready ? '✓ Listo' : 'No está listo';
       else if (!h && s.stack === 0) sub = st.tournament ? 'Sin fichas' : 'Sin Bs';
+      if (s.deciding) { sub = '💵 ¿Recompra?'; subCls = 'hl'; }
+      else if (s.tRebuyPending) sub = '💵 Recompra al terminar';
       if (s.leaving) sub = 'Se va al terminar la mano';
       let timer = '';
       if (isTurn && h.deadline) {
@@ -1877,7 +1743,8 @@ function renderTable(code, opts = {}) {
     const L = h && me && h.turnSeat === st.mySeat ? h.legal : null;
     const key = JSON.stringify([st.mySeat, h && h.number, h && h.turnId, !!L, me && me.cards, me && me.stack, me && me.ready,
       st.gameStarted, st.canStart, me && me.pendingRebuy, st.table.status, h && h.turnSeat, me && me.leaving, me && me.folded, st.canShowCards,
-      h && h.myHand && h.myHand.name, h && h.board.length]);
+      h && h.myHand && h.myHand.name, h && h.board.length,
+      st.tournament && st.tournament.rebuy && [st.tournament.rebuy.can, st.tournament.rebuy.pending, st.tournament.rebuy.bustLeftMs != null]]);
     if (key === actionKey) return;
     actionKey = key;
 
@@ -1900,6 +1767,19 @@ function renderTable(code, opts = {}) {
       return;
     }
 
+    const rb = st.tournament && st.tournament.rebuy;
+    if (rb && rb.bustLeftMs != null) {
+      // se quedó sin fichas en el período de recompras: decide
+      const tt = st.tournament;
+      panel.innerHTML = `<div class="bust-box">
+        <div><div class="bust-title">😬 Te quedaste sin fichas</div>
+          <div class="muted small">Podés <b>recomprar por ${bs(tt.entry)}</b> y recibís ${num(tt.startingChips)} fichas. La recompra va entera al pozo de premios. Si no recomprás, quedás eliminado en <b data-ends-local="${Date.now() + rb.bustLeftMs}">${mmss(rb.bustLeftMs)}</b>.</div></div>
+        <div class="actions"><button class="btn primary" id="p-trebuy">💵 Recomprar · ${bs(tt.entry)}</button><button class="btn ghost" id="p-tdecline">Quedar eliminado</button></div>
+      </div>`;
+      panel.classList.remove('my-turn');
+      bindPanel(null);
+      return;
+    }
     const core = h && h.myHand ? h.myHand.core : [];
     const myCards = me.cards ? me.cards.map((c) => cardHtml(c, core.includes(c) ? 'core' : '')).join('') : '';
     let info = `<div class="big">${fmt(me.stack)}</div>`;
@@ -1950,6 +1830,9 @@ function renderTable(code, opts = {}) {
   function extraButtons(me) {
     let b = '';
     if (!st.tournament && st.table.allowRebuy && me.stack + me.pendingRebuy < st.table.maxBuyin) b += '<button class="btn small" id="p-rebuy">Recargar</button>';
+    const rb = st.tournament && st.tournament.rebuy;
+    if (rb && rb.pending) b += '<button class="btn small" disabled>💵 Recompra al terminar la mano</button>';
+    else if (rb && rb.can) b += `<button class="btn small green" id="p-trebuy">💵 Recomprar · ${bs(st.tournament.entry)}</button>`;
     b += '<button class="btn small red" id="p-leave">Abandonar</button>';
     return b;
   }
@@ -1966,32 +1849,45 @@ function renderTable(code, opts = {}) {
       if (!r.ok) toast(r.error, 'err');
     });
     q('p-rebuy') && q('p-rebuy').addEventListener('click', rebuyModal);
+    q('p-trebuy') && q('p-trebuy').addEventListener('click', async () => {
+      const tt = st.tournament;
+      const ok = await confirmDialog('Recomprar', `Pagás otra entrada de Bs ${tt.entry} (va al pozo de premios) y recibís ${num(tt.startingChips)} fichas más.`, `Recomprar por Bs ${tt.entry}`, false);
+      if (!ok) return;
+      const r = await call('table:t-rebuy', { requestId: uid() });
+      if (!r.ok) toast(r.error, 'err');
+    });
+    q('p-tdecline') && q('p-tdecline').addEventListener('click', async () => {
+      const ok = await confirmDialog('Quedar eliminado', 'Si no recomprás, quedás eliminado del torneo.', 'Quedar eliminado');
+      if (!ok) return;
+      const r = await call('table:t-decline');
+      if (!r.ok) toast(r.error, 'err');
+    });
     q('p-show') && q('p-show').addEventListener('click', async () => {
       const r = await call('table:show');
       if (!r.ok) toast(r.error, 'err');
     });
     q('p-leave') && q('p-leave').addEventListener('click', leaveTable);
 
-    const range = q('amt-range'); const num = q('amt'); const agg = q('agg-btn');
+    const range = q('amt-range'); const amtIn = q('amt'); const agg = q('agg-btn');
     const setAmt = (v) => {
       v = Math.round(Number(v));
       if (!Number.isFinite(v)) return;
       if (range) range.value = v;
-      if (num && Number(num.value) !== v) num.value = v;
+      if (amtIn && Number(amtIn.value) !== v) amtIn.value = v;
       if (agg) {
         const c = Math.min(Math.max(v, L.minTo), L.maxTo);
         agg.textContent = `${L.canBet ? 'Apostar' : 'Subir a'} ${fmt(c)}${c === L.maxTo ? ' (all-in)' : ''}`;
       }
     };
     range && range.addEventListener('input', () => setAmt(range.value));
-    num && num.addEventListener('input', () => { if (num.value !== '') setAmt(num.value); });
+    amtIn && amtIn.addEventListener('input', () => { if (amtIn.value !== '') setAmt(amtIn.value); });
     document.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => setAmt(b.dataset.q)));
     document.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', async () => {
       if (sending) return;
       const type = b.dataset.act;
       const payload = { type, turnId: st.hand.turnId, actionId: uid() };
       if (type === 'bet' || type === 'raise') {
-        const v = Math.round(Number(num ? num.value : L.minTo));
+        const v = Math.round(Number(amtIn ? amtIn.value : L.minTo));
         if (!Number.isInteger(v) || v < L.minTo || v > L.maxTo) { toast(`Elegí un importe entre ${fmt(L.minTo)} y ${fmt(L.maxTo)}`, 'err'); return; }
         payload.amount = v;
         if (v === L.maxTo) { payload.type = 'allin'; delete payload.amount; }
@@ -2197,14 +2093,14 @@ function tournamentAccountsHtml(acc, title) {
   const medal = (p) => (p === 1 ? '🥇' : p === 2 ? '🥈' : p === 3 ? '🥉' : '');
   const statusText = { registro: 'Inscripción abierta.', jugando: 'Torneo en curso: los premios se definen al final.', terminado: 'Torneo terminado.', cancelado: 'Torneo cancelado: no se reparten premios (solo cuentan los bonos 7 y 2).' }[t.status] || '';
   return `<h2>${esc(title)}</h2>
-    <p class="muted small">${statusText} Pozo ${bs(t.pool)} · entrada ${bs(t.entry)} · ${t.entrants} jugadores.</p>
+    <p class="muted small">${statusText} Pozo ${bs(t.pool)} · entrada ${bs(t.entry)} · ${t.entrants} jugadores${t.rebuys ? ` · ${t.rebuys} ${t.rebuys === 1 ? 'recompra' : 'recompras'} (van al pozo)` : ''}.</p>
     ${t.prizes && t.prizes.length ? `<div class="podium">${t.prizes.map((a, k) => { const pl = acc.players.find((x) => x.place === k + 1); return `<div class="pod p${k + 1}"><div class="pod-m">${medal(k + 1) || place(k + 1)}</div><div class="pod-n">${pl ? esc(pl.username) : '—'}</div><div class="pod-a">${bs(a)}</div></div>`; }).join('')}</div>` : ''}
     ${done ? `<h3>Quién le paga a quién</h3>${paymentsHtml(acc.payments, bs)}` : ''}
     <h3 style="margin-top:1em">Detalle por jugador</h3>
     <div class="acc-cards">${acc.players.map((p) => `<div class="acc-card">
       <div class="acc-head"><b>${p.place ? `${medal(p.place)} ${place(p.place)}` : ''} ${esc(p.username)}</b><span class="muted small mono">${esc(p.code)}</span><span class="spacer"></span>
         ${done ? `<b class="${p.balance > 0 ? 'pos' : p.balance < 0 ? 'neg' : ''}">${p.balance > 0 ? '+' : p.balance < 0 ? '−' : ''}${bs(Math.abs(p.balance))}</b>` : ''}</div>
-      <div class="muted small">Entrada ${bs(p.entry)} · Premio ${bs(p.prize)}${p.bonusNet ? ` · Bono 7 y 2 ${p.bonusNet > 0 ? '+' : '−'}${bs(Math.abs(p.bonusNet))}` : ''}</div>
+      <div class="muted small">${p.rebuys ? `Entradas ${bs(p.entry)} (1 + ${p.rebuys} ${p.rebuys === 1 ? 'recompra' : 'recompras'})` : `Entrada ${bs(p.entry)}`} · Premio ${bs(p.prize)}${p.bonusNet ? ` · Bono 7 y 2 ${p.bonusNet > 0 ? '+' : '−'}${bs(Math.abs(p.bonusNet))}` : ''}</div>
     </div>`).join('')}</div>`;
 }
 

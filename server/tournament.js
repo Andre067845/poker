@@ -80,6 +80,8 @@ function validateTournament(input) {
     levelMinutes: num('levelMinutes', 'Minutos por nivel'),
     turnSeconds: num('turnSeconds', 'Tiempo por turno'),
     bonus72: !!input.bonus72,
+    // Recompras: en los primeros N minutos de juego se puede volver a pagar la entrada (0 = sin recompras).
+    rebuyMinutes: input.rebuyMinutes == null ? 0 : Number(input.rebuyMinutes),
     payouts: Array.isArray(input.payouts) ? input.payouts.map(Number) : [],
   };
   if (cfg.maxPlayers < 2 || cfg.maxPlayers > 9) throw new UserError('La cantidad de jugadores debe estar entre 2 y 9');
@@ -91,6 +93,7 @@ function validateTournament(input) {
   if (cfg.startingChips > 10_000_000) throw new UserError('Demasiadas fichas iniciales');
   if (cfg.levelMinutes < 2 || cfg.levelMinutes > 60) throw new UserError('Las ciegas tienen que subir cada 2 a 60 minutos');
   if (cfg.turnSeconds < 10 || cfg.turnSeconds > 300) throw new UserError('El tiempo por turno debe estar entre 10 y 300 segundos');
+  if (!REBUY_OPTIONS.includes(cfg.rebuyMinutes)) throw new UserError('Elegí un período de recompras válido');
   const p = cfg.payouts;
   if (!p.length || p.length > 5) throw new UserError('Elegí cuántos jugadores cobran (de 1 a 5)');
   if (p.length > cfg.maxPlayers - 1 && !(cfg.maxPlayers === 2 && p.length === 1)) throw new UserError('No pueden cobrar tantos jugadores como los que entran: tiene que haber al menos un perdedor');
@@ -100,6 +103,8 @@ function validateTournament(input) {
   return cfg;
 }
 
+const REBUY_OPTIONS = [0, 10, 15, 20, 30, 45, 60];
+
 const ordinal = (n) => `${n}.º`;
 
-module.exports = { PAYOUT_PRESETS, LADDER, blindLevels, prizeAmounts, effectivePayouts, validateTournament, ordinal, nice };
+module.exports = { REBUY_OPTIONS, PAYOUT_PRESETS, LADDER, blindLevels, prizeAmounts, effectivePayouts, validateTournament, ordinal, nice };

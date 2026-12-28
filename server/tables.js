@@ -121,7 +121,7 @@ class Room {
     this.dealerSeat = s.last_dealer_seat;
     if (this.isT) {
       this.ts = s.tourney_state ? JSON.parse(s.tourney_state) : this._newTState();
-      if (this.tPlaying && !this.ts.paused) { this.ts.runningSince = Date.now(); this._scheduleLevelTimer(); }
+      if (this.tPlaying && !this.ts.paused) { this.ts.runningSince = Date.now(); this._scheduleLevelTimer(); this._scheduleBustTimer(); }
     }
     const max = this.db.prepare('SELECT MAX(hand_number) AS n FROM hands WHERE session_id = ?').get(s.id);
     this.handNumber = max.n || 0;
@@ -172,7 +172,111 @@ class Room {
     return {
       status: 'registro', entrants: [], eliminated: [], bonus: [], paused: false, elapsedMs: 0, runningSince: null,
       announcedLevel: 0, pool: 0, payouts: this.tcfg.payouts.slice(), prizes: [], startedAt: null, endedAt: null, results: null,
+      rebuys: [], busts: {},
     };
+  }
+
+  // ---------- recompras del torneo
+  _rebuyMs() { return (this.tcfg.rebuyMinutes || 0) * 60000; }
+  _rebuyOpen() { return !!(this.tPlaying && !this.ts.finishing && this._rebuyMs() > 0 && this._elapsed() < this._rebuyMs()); }
+  _busts() { if (!this.ts.busts) this.ts.busts = {}; return this.ts.busts; }
+  _pendingBusts() { return this.ts ? Object.keys(this.ts.busts || {}).length : 0; }
+
+  /** ¿Puede recomprar? Mientras dure el período, si tiene menos fichas que las iniciales (o se quedó sin fichas). */
+  _canTRebuy(seat) {
+    return !!(seat && this._rebuyOpen() && !seat.forfeit && !seat.tRebuyPending && seat.stack < this.tcfg.startingChips);
+  }
+
+  /** Recompra: paga otra vez la entrada (va entera al pozo de premios) y recibe las fichas iniciales. */
+  tRebuy(user, { requestId } = {}) {
+    if (!this.isT) throw new UserError('Esta mesa no es un torneo');
+    if (!this.tcfg.rebuyMinutes) throw new UserError('Este torneo no tiene recompras');
+    if (!this.tPlaying) throw new UserError('El torneo no está en juego');
+    if (typeof requestId !== 'string' || requestId.length < 8 || requestId.length > 80) throw new UserError('Solicitud inválida');
+    const si = this.seatOf(user.id);
+    if (si < 0) throw new UserError('No estás jugando este torneo');
+    const seat = this.seats[si];
+    const key = `trebuy:${this.session.id}:${user.id}:${requestId}`;
+    if ((this.ts.rebuys || []).some((r) => r.key === key) || seat.tRebuyPending === key) return;
+    if (!this._rebuyOpen()) throw new UserError('Ya terminó el período de recompras');
+    if (seat.tRebuyPending) throw new UserError('Ya pediste una recompra: se aplica al terminar la mano');
+    if (seat.stack >= this.tcfg.startingChips) throw new UserError(`Solo podés recomprar si tenés menos fichas que las iniciales (${this.tcfg.startingChips.toLocaleString('es')})`);
+    if (this._inHand(si) && !this.hand.player(si).folded && seat.stack > 0) {
+      // está jugando la mano: la recompra se suma cuando termina
+      seat.tRebuyPending = key;
+      this._systemChat(`💵 ${seat.username} pidió una recompra: se suma al terminar la mano.`);
+      this.broadcast();
+      return;
+    }
+    if (this._inHand(si)) seat.tRebuyPending = key; // se retiró de la mano: también se aplica al terminar
+    else this._applyTRebuy(seat, key);
+    this.broadcast();
+  }
+
+  _applyTRebuy(seat, key) {
+    const ts = this.ts;
+    seat.tRebuyPending = null;
+    if (!ts.rebuys) ts.rebuys = [];
+    ts.rebuys.push({ userId: seat.userId, username: seat.username, key, at: new Date().toISOString() });
+    ts.pool += this.tcfg.entry;
+    ts.prizes = T.prizeAmounts(ts.pool, ts.payouts);
+    seat.stack += this.tcfg.startingChips;
+    delete this._busts()[seat.userId];
+    this.db.prepare('UPDATE session_players SET stack = ? WHERE session_id = ? AND user_id = ?').run(seat.stack, this.session.id, seat.userId);
+    const n = ts.rebuys.filter((r) => r.userId === seat.userId).length;
+    this._systemChat(`💵 ${seat.username} recompró${n > 1 ? ` (${n}.ª vez)` : ''}: paga Bs ${this.tcfg.entry} y recibe ${this.tcfg.startingChips.toLocaleString('es')} fichas. Pozo: Bs ${ts.pool} · premios: ${ts.prizes.map((a, i) => `${T.ordinal(i + 1)} Bs ${a}`).join(', ')}.`);
+    this.emitEvent({ kind: 'rebuy', seat: this.seats.indexOf(seat), amount: this.tcfg.startingChips });
+    this._saveT();
+    this.pushAccounts();
+    this._scheduleBustTimer();
+    if (!this._handOpen()) this._scheduleNextHand(1500);
+  }
+
+  /** El que se quedó sin fichas decide no recomprar: queda eliminado. */
+  declineRebuy(user) {
+    if (!this.tPlaying) return;
+    const si = this.seatOf(user.id);
+    if (si < 0 || !this._busts()[user.id]) return;
+    this._eliminate([{ seat: si, startStack: 0, reason: 'sin fichas' }]);
+    if (this.tPlaying && !this.ts.finishing && !this._handOpen()) this._scheduleNextHand(1200);
+    this.pushAccounts();
+    this.broadcast();
+  }
+
+  /** Vence el plazo para decidir la recompra (o termina el período): quedan eliminados. Avisa el fin del período. */
+  _checkBusts() {
+    if (!this.tPlaying || this.ts.paused) return;
+    const busts = this._busts();
+    const open = this._rebuyOpen();
+    if (!open && this._rebuyMs() && !this.ts.rebuyClosed) {
+      this.ts.rebuyClosed = true;
+      const n = (this.ts.rebuys || []).length;
+      this._systemChat(`⏱️ Terminó el período de recompras${n ? ` (${n} ${n === 1 ? 'recompra' : 'recompras'})` : ''}. Pozo final: Bs ${this.ts.pool} · premios: ${this.ts.prizes.map((a, i) => `${T.ordinal(i + 1)} Bs ${a}`).join(', ')}.`);
+      this.emitEvent({ kind: 'rebuy-closed' });
+    }
+    const out = [];
+    for (const [uid, deadline] of Object.entries(busts)) {
+      const si = this.seatOf(Number(uid));
+      if (si < 0) { delete busts[uid]; continue; }
+      if (!open || Date.now() >= deadline) out.push({ seat: si, startStack: 0, reason: 'sin fichas' });
+    }
+    if (out.length) this._eliminate(out);
+    if (this.tPlaying && !this.ts.finishing && !this._handOpen()) this._scheduleNextHand(1200);
+    this._saveT();
+    this.pushAccounts();
+    this.broadcast();
+    this._scheduleBustTimer();
+  }
+
+  _scheduleBustTimer() {
+    clearTimeout(this.bustTimer);
+    if (!this.tPlaying || this.ts.paused || !this._rebuyMs()) return;
+    const times = Object.values(this._busts());
+    if (!this.ts.rebuyClosed) times.push(Date.now() + Math.max(0, this._rebuyMs() - this._elapsed()));
+    if (!times.length) return;
+    this.bustTimer = setTimeout(() => { try { this._checkBusts(); } catch (e) { console.error('Error en recompras', e); } },
+      Math.max(100, Math.min(...times) - Date.now() + 30));
+    this.bustTimer.unref?.();
   }
 
   _saveT() {
@@ -238,12 +342,17 @@ class Room {
       this.ts.runningSince = null;
       this.ts.paused = true;
       clearTimeout(this.levelTimer);
+      clearTimeout(this.bustTimer);
       clearTimeout(this.nextHandTimer);
       this._systemChat('⏸️ El torneo está en pausa. El reloj de las ciegas se frena; la mano en curso termina normalmente.');
     } else {
       this.ts.paused = false;
       this.ts.runningSince = Date.now();
       this._scheduleLevelTimer();
+      // el que estaba decidiendo si recompra tiene al menos 20 segundos más
+      const busts = this._busts();
+      for (const k of Object.keys(busts)) busts[k] = Math.max(busts[k], Date.now() + 20000);
+      this._scheduleBustTimer();
       this._systemChat('▶️ El torneo sigue.');
       this._scheduleNextHand(800);
     }
@@ -262,6 +371,7 @@ class Room {
       if (!s) continue;
       const entry = { userId: s.userId, username: s.username, code: s.code, place, reason: it.reason, at: new Date().toISOString() };
       this.ts.eliminated.push(entry);
+      delete this._busts()[s.userId];
       this.db.prepare('UPDATE session_players SET stack = 0, seated = 0 WHERE session_id = ? AND user_id = ?').run(this.session.id, s.userId);
       this.seats[it.seat] = null;
       const prize = this._prizeFor(place);
@@ -270,7 +380,7 @@ class Room {
       this._voteSeatGone(s.userId);
       place--;
     }
-    const alive = this._aliveCount();
+    const alive = this._aliveCount() + this._pendingBusts(); // los que deciden si recompran siguen en carrera
     const paid = this.ts.payouts.length;
     if (alive <= 1) {
       if (deferFinish) {
@@ -300,6 +410,7 @@ class Room {
     this.ts.runningSince = null;
     this.ts.endedAt = new Date().toISOString();
     clearTimeout(this.levelTimer);
+    clearTimeout(this.bustTimer);
     clearTimeout(this.nextHandTimer);
     this._saveT();
     const podium = this.ts.prizes.map((amt, i) => {
@@ -342,7 +453,7 @@ class Room {
       next: levels[idx + 1] || null,
       levelEndsAt: ts && ts.status === 'jugando' && !ts.paused ? this._levelEndsAt() : null,
       levelLeftMs: ts && ts.status === 'jugando' ? (idx + 1) * this.tcfg.levelMinutes * 60000 - this._elapsed() : null,
-      alive: ts && ts.status === 'jugando' ? this._aliveCount() : seated,
+      alive: ts && ts.status === 'jugando' ? this._aliveCount() + this._pendingBusts() : seated,
       entrants,
       pool,
       payouts,
@@ -351,6 +462,23 @@ class Room {
       myPlace: me ? me.place : null,
       bonus72: this.tcfg.bonus72,
       blindMode: this.tcfg.blindMode,
+      rebuy: this.tcfg.rebuyMinutes ? (() => {
+        const si = this.seatOf(userId);
+        const seat = si >= 0 ? this.seats[si] : null;
+        const open = ts ? this._rebuyOpen() : status === 'registro';
+        const left = ts && ts.status === 'jugando' ? Math.max(0, this._rebuyMs() - this._elapsed()) : this._rebuyMs();
+        const bust = ts && ts.busts && ts.busts[userId];
+        return {
+          minutes: this.tcfg.rebuyMinutes, open, leftMs: open ? left : 0,
+          endsAt: open && ts && ts.status === 'jugando' && !ts.paused ? Date.now() + left : null,
+          count: ts ? (ts.rebuys || []).length : 0,
+          mine: ts ? (ts.rebuys || []).filter((r) => r.userId === userId).length : 0,
+          can: ts && ts.status === 'jugando' ? this._canTRebuy(seat) : false,
+          pending: !!(seat && seat.tRebuyPending),
+          bustLeftMs: bust ? Math.max(0, bust - Date.now()) : null,
+          waiting: ts ? Object.keys(ts.busts || {}).length : 0,
+        };
+      })() : null,
       levels: levels.slice(0, 16),
     };
   }
@@ -808,11 +936,25 @@ class Room {
     this.hand = null;
     this.turnDeadline = null;
     if (this.isT && this.tPlaying) {
+      // Recompras pedidas durante la mano
+      for (const s of this.seats) if (s && s.tRebuyPending && !s.forfeit) {
+        if (this._rebuyOpen()) this._applyTRebuy(s, s.tRebuyPending); else s.tRebuyPending = null;
+      }
       // Eliminados: los que se quedaron sin fichas y los que abandonaron durante la mano.
-      const out = h.players
-        .filter((p) => this.seats[p.seat] && (p.stack === 0 || this.seats[p.seat].forfeit))
-        .map((p) => ({ seat: p.seat, startStack: p.startStack, reason: p.stack === 0 ? 'sin fichas' : 'abandono' }));
+      // En el período de recompras, el que se queda sin fichas tiene un momento para decidir si recompra.
+      const out = [];
+      for (const p of h.players) {
+        const s = this.seats[p.seat];
+        if (!s || !(s.stack === 0 || s.forfeit)) continue;
+        if (!s.forfeit && this._rebuyOpen()) {
+          this._busts()[s.userId] = Date.now() + (this.cfg.rebuyDecisionMs ?? 60000);
+          this._systemChat(`😬 ${s.username} se quedó sin fichas. Puede recomprar (Bs ${this.tcfg.entry}) o quedar eliminado.`);
+          continue;
+        }
+        out.push({ seat: p.seat, startStack: p.startStack, reason: s.stack === 0 ? 'sin fichas' : 'abandono' });
+      }
       if (out.length) this._eliminate(out, true);
+      this._scheduleBustTimer();
       if (!this.tPlaying) { this.broadcast(); return; }
       if (this.ts.finishing) { this._saveT(); this.pushAccounts(); this.broadcast(); return; }
       this._saveT();
@@ -1038,6 +1180,8 @@ class Room {
         cards,
         leaving: s.leaving,
         pendingRebuy: s.pendingRebuys.reduce((a, r) => a + r.amount, 0),
+        deciding: !!(this.ts && this.ts.busts && this.ts.busts[s.userId]),
+        tRebuyPending: !!s.tRebuyPending,
         waiting: !!(this.session && this.session.game_started && h && !hp),
       };
     });
@@ -1157,7 +1301,7 @@ class TableManager {
 
   stop() {
     clearInterval(this._sweepTimer);
-    for (const r of this.rooms.values()) { clearTimeout(r.turnTimer); clearTimeout(r.runoutTimer); clearTimeout(r.tFinishTimer); clearTimeout(r.nextHandTimer); clearTimeout(r.levelTimer); if (r.vote) clearTimeout(r.vote.timer); }
+    for (const r of this.rooms.values()) { clearTimeout(r.turnTimer); clearTimeout(r.runoutTimer); clearTimeout(r.tFinishTimer); clearTimeout(r.nextHandTimer); clearTimeout(r.levelTimer); clearTimeout(r.bustTimer); if (r.vote) clearTimeout(r.vote.timer); }
   }
 
   room(tableId) {

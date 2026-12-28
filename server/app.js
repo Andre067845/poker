@@ -102,8 +102,6 @@ function createApp(overrides = {}) {
   };
   const requireUser = (req, res, next) => {
     if (!req.user) return res.status(401).json({ error: 'Tenés que iniciar sesión' });
-    // Las cuentas de antes (solo con nombre) tienen que crear su contraseña para seguir.
-    if (req.user.guest) return res.status(403).json({ error: 'Creá una contraseña para tu cuenta para seguir jugando', needsPassword: true });
     next();
   };
   const wrap = (fn) => async (req, res) => {
@@ -115,25 +113,20 @@ function createApp(overrides = {}) {
   };
   const authLimiter = rateLimiter(30, 10 * 60 * 1000);
 
-  // Desde la versión 1.01 ya no se entra solo con el nombre: hace falta contraseña.
-  app.post('/api/auth/name', (req, res) => res.status(410).json({ error: 'Ahora se entra con nombre y contraseña. Actualizá la página.' }));
-  app.post('/api/auth/check', authLimiter, wrap((req) => auth.checkName((req.body || {}).username)));
-  app.post('/api/auth/enter', authLimiter, wrap((req, res) => {
-    const { user, status } = auth.enter(req.body || {});
-    setSessionCookie(req, res, user);
-    return { user, status };
-  }));
-  app.post('/api/auth/password', authLimiter, requireUser, wrap((req) => {
-    const b = req.body || {};
-    auth.changePassword(req.user.id, b.current, b.password);
-  }));
-  app.post('/api/auth/register', authLimiter, wrap((req, res) => {
-    const { user, recoveryCode } = auth.register(req.body || {});
-    setSessionCookie(req, res, user);
-    return { user, recoveryCode };
-  }));
-  app.post('/api/auth/login', authLimiter, wrap((req, res) => {
-    const user = auth.login(req.body || {});
+  // Se entra solo con el nombre (sin contraseña). Cada nombre es un registro: con el mismo nombre
+  // se vuelve a la misma cuenta, con su historial y estadísticas.
+  app.post('/api/auth/name', authLimiter, wrap((req, res) => {
+    const name = String((req.body || {}).username || '').trim();
+    const existing = db.prepare('SELECT * FROM users WHERE username = ?').get(name);
+    let user;
+    if (existing) {
+      if (tables.isUserOnline(existing.id) && !(req.user && req.user.id === existing.id)) {
+        throw new UserError('Ese nombre está conectado en este momento. Si sos vos, cerrá la otra pestaña o elegí otro nombre.', 409);
+      }
+      user = auth.publicUser(existing);
+    } else {
+      user = auth.enterWithName({ username: name });
+    }
     setSessionCookie(req, res, user);
     return { user };
   }));
@@ -141,17 +134,6 @@ function createApp(overrides = {}) {
     auth.destroySession(req.token);
     res.clearCookie(COOKIE, { path: '/' });
   }));
-  app.post('/api/auth/claim', authLimiter, wrap((req, res) => {
-    if (!req.user) throw new UserError('Tenés que iniciar sesión', 401);
-    const r = auth.claimGuest(req.user.id, (req.body || {}).password);
-    return { user: r.user };
-  }));
-  app.post('/api/auth/recover', authLimiter, wrap((req, res) => {
-    const { user, recoveryCode } = auth.recoverWithCode(req.body || {});
-    setSessionCookie(req, res, user);
-    return { user, recoveryCode };
-  }));
-  app.post('/api/auth/recovery-code', authLimiter, requireUser, wrap((req) => ({ recoveryCode: auth.regenerateRecovery(req.user.id, (req.body || {}).password) })));
   app.get('/healthz', (req, res) => res.json({ ok: true, respaldo: config.backupStatus || (config.store ? 'activo' : 'no configurado') }));
   app.get('/api/me', (req, res) => {
     if (!req.user) return res.json({ user: null });
@@ -197,7 +179,7 @@ function createApp(overrides = {}) {
   io.use((socket, next) => {
     const token = parseCookies(socket.handshake.headers.cookie)[COOKIE];
     const user = auth.userFromToken(token);
-    if (!user || user.guest) return next(new Error('no-auth'));
+    if (!user) return next(new Error('no-auth'));
     const origin = socket.handshake.headers.origin;
     if (origin) {
       try { if (new URL(origin).host !== socket.handshake.headers.host) return next(new Error('bad-origin')); } catch { return next(new Error('bad-origin')); }
@@ -234,6 +216,8 @@ function createApp(overrides = {}) {
     socket.on('table:start', handler(() => { needRoom().startGame(user); }));
     socket.on('table:action', handler((p) => needRoom().action(user, p)));
     socket.on('table:rebuy', handler((p) => { needRoom().rebuy(user, p); }));
+    socket.on('table:t-rebuy', handler((p) => { needRoom().tRebuy(user, p); }));
+    socket.on('table:t-decline', handler(() => { needRoom().declineRebuy(user); }));
     socket.on('table:leave', handler(() => { needRoom().leave(user); }));
     socket.on('table:close', handler(() => { needRoom().close(user); }));
     socket.on('table:accounts', handler(() => ({ accounts: needRoom().accounts() })));

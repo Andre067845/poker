@@ -123,14 +123,11 @@ Además se probó en Chromium (Playwright) una partida completa entre una sesió
 - El creador inicia la partida; si el creador no está sentado, cualquier jugador sentado puede iniciarla (para que la mesa no quede bloqueada). Su desconexión no detiene el juego.
 - Si el servidor se reinicia a mitad de una mano, esa mano se anula y cada jugador recupera las fichas que tenía al empezarla (queda marcada como "anulada" en el historial).
 
-## Cuentas (desde la versión 1.01)
+## Entrar solo con el nombre (versión 1.02)
 
-Se entra con **nombre y contraseña** (mínimo 4 caracteres, sin correo). Hay una sola pantalla: se escribe el nombre y la app dice qué falta.
-- **Nombre nuevo:** se crea la cuenta. El nombre queda fijo, es el que se ve en la mesa y no se puede cambiar.
-- **Nombre de antes** (de cuando se entraba solo con el nombre): se le pide **crear una contraseña** a quien entra con él y conserva la misma cuenta, con todo su historial, sus estadísticas y su personaje. Si en ese navegador ya tenía la sesión abierta, se le pide la contraseña nueva directamente. Al crearla se cierran las sesiones sin contraseña que quedaban abiertas en otros dispositivos.
-- **Nombre con contraseña:** se pide la contraseña.
+Se entra **solo con el nombre**, sin contraseña ni correo. Cada nombre es un registro: escribiendo el mismo nombre se vuelve a la misma cuenta, con su historial, sus estadísticas y su personaje. Las cuentas que en la versión 1.01 se pusieron contraseña también entran solo con el nombre y no pierden nada. Mientras un nombre está conectado en una mesa, nadie más puede entrar con él.
 
-La sesión queda iniciada en el dispositivo (cookie HttpOnly de 365 días que se renueva sola con el uso), así que al abrir el enlace de una mesa se entra directo. Desde **Cuenta** se cambia la contraseña o se cierra la sesión.
+La sesión queda guardada en el dispositivo (cookie HttpOnly de 365 días que se renueva sola con el uso), así que al abrir el enlace de una mesa se entra directo. "Cambiar nombre" cierra la sesión en ese dispositivo.
 
 ### Apartado «Cuenta»
 
@@ -172,6 +169,8 @@ Desde el lobby, **"🏆 Crear torneo"** abre un formulario paso a paso:
 Durante el torneo, una barra arriba de la mesa muestra el nivel, las ciegas, cuánto falta para que suban, las próximas ciegas, cuántos quedan, el pozo y los premios. El creador puede **pausar** (se frena el reloj). Las ciegas nuevas rigen desde la mano siguiente al cambio de nivel. No hay recargas; quien se queda sin fichas queda eliminado con su puesto, quien abandona queda eliminado, y quien se desconecta sigue en el torneo (se le pasa o retira solo). Se avisa la burbuja. Cuando queda uno aparece el **podio** y las cuentas: resultado = premio + bono 7 y 2 − entrada, con quién le paga a quién. Si entran menos jugadores de los previstos, el pozo es menor y cobran como máximo todos menos uno. Si el creador cierra la mesa a mitad de torneo, se cancela sin premios.
 
 **Mesa de torneo:** los torneos se juegan sobre un tapiz negro y dorado con el logo de wakapoker (`public/mesas/`). En computadora y en el celular acostado se usa la versión horizontal, con las cartas comunitarias sobre las cajas dibujadas y el bote en la franja "POT". En el celular parado se usa una versión vertical del mismo tapiz. Las mesas normales siguen siendo verdes.
+
+**Recompras en torneos:** al crear el torneo se elige si hay recompras y durante cuántos minutos de juego (sin recompras, 10, 15, 20 o 30; por defecto 15). En ese período, el jugador que tiene menos fichas que las iniciales (o se quedó sin fichas) puede **recomprar pagando exactamente otra entrada** y recibe de nuevo las fichas iniciales. **Cada recompra se suma entera al pozo** y los premios se recalculan con los mismos porcentajes. Si está jugando una mano, la recompra se aplica al terminarla. El que se queda sin fichas en el período no queda eliminado en el acto: tiene 1 minuto (`rebuyDecisionMs`) para recomprar o retirarse, y mientras tanto los demás ven "¿Recompra?" en su asiento. El reloj de recompras se frena con la pausa. Al cerrarse se avisa en el chat con el pozo final. En las cuentas, cada recompra cuenta como otra entrada: resultado = premio + bono 7 y 2 − entrada × (1 + recompras).
 
 **All-in:** cuando nadie más puede apostar, se dan vuelta las cartas de todos los que siguen en la mano y las comunitarias que faltan salen de a una calle por vez (flop, turn y river, con una pausa entre cada una). El ganador se anuncia recién al final y, mientras tanto, no se ve quién cobró. El servidor controla los tiempos, así que todos ven lo mismo al mismo tiempo (`runoutMs`, 1,6 s por defecto). En el último all-in de un torneo, la mano se ve completa antes del podio.
 

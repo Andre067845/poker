@@ -61,15 +61,18 @@ function tournamentInfo(db, s) {
   const bonus = ts ? ts.bonus : [];
   const rows = players.filter((p) => status === 'registro' || entrants.has(p.user_id)).map((p) => {
     const paid = status === 'jugando' || status === 'terminado';
-    const entry = paid && entrants.has(p.user_id) ? cfg.entry : 0;
+    const entryBase = paid && entrants.has(p.user_id) ? cfg.entry : 0;
     const e = elim.get(p.user_id);
     const place = e ? e.place : null;
     const prize = status === 'terminado' && place ? (ts.prizes[place - 1] || 0) : 0;
     const bonusWon = bonus.filter((b) => b.userId === p.user_id).reduce((a, b) => a + b.amount, 0);
     const bonusPaid = bonus.filter((b) => b.from.includes(p.user_id)).length;
     const bonusNet = bonusWon - bonusPaid;
+    // cada recompra es otra entrada que va al pozo
+    const rebuys = ts ? (ts.rebuys || []).filter((r) => r.userId === p.user_id).length : 0;
+    const entry = entryBase + rebuys * cfg.entry;
     return {
-      username: p.username, code: p.code, place, prize, entry, bonusNet,
+      username: p.username, code: p.code, place, prize, entry, bonusNet, rebuys,
       // campos compatibles con las cuentas de mesa normal
       initial: entry, initialAt: p.first_joined_at, reloads: [], reloadCount: 0, totalLoaded: entry,
       withdrawn: prize + Math.max(0, bonusNet), remaining: 0, finalAmount: prize + bonusNet,
@@ -82,6 +85,7 @@ function tournamentInfo(db, s) {
       status, entry: cfg.entry, pool: ts ? ts.pool : 0, prizes: ts ? ts.prizes : [], payouts: ts ? ts.payouts : cfg.payouts,
       startingChips: cfg.startingChips, levelMinutes: cfg.levelMinutes, blindMode: cfg.blindMode,
       entrants: ts ? ts.entrants.length : 0,
+      rebuyMinutes: cfg.rebuyMinutes || 0, rebuys: ts ? (ts.rebuys || []).length : 0,
     },
     players: rows,
     // Los pagos se calculan cuando el torneo terminó (o se canceló: solo cuentan los bonos 7-2).

@@ -797,14 +797,14 @@ input[readonly] { opacity: .75; }
 /* ---------- v1.03: nada tapa los mensajes, las apuestas ni a los jugadores */
 .bubble-anchor { position: absolute; width: 0; height: 0; z-index: 20; pointer-events: none; --gap: 60px; }
 .bubble-anchor .bubble { bottom: var(--gap); }
-.bubble-anchor .bubble.below { bottom: auto; top: var(--gap-below, 88px); }
+.bubble-anchor .bubble.below { bottom: auto; top: var(--gap-below, 104px); }
 .bubble.below::after { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: #fff; }
 .bubble.to-right { left: -40px; transform: none; }
 .bubble.to-right::after { left: 40px; }
 .bubble.to-left { left: auto; right: -40px; transform: none; }
 .bubble.to-left::after { left: auto; right: 34px; transform: none; }
 .bubble.to-right, .bubble.to-left { animation: popSide .2s ease-out; }
-@media (max-width: 700px) { .bubble-anchor { --gap: 52px; --gap-below: 80px; } }
+@media (max-width: 700px) { .bubble-anchor { --gap: 52px; --gap-below: 94px; } }
 /* en el celular vertical el crupier es más chico y sin cartel, para que entren las fichas del pozo */
 .table-area.tz.tzv-phone .dealer-fig { scale: .82; }
 .table-area.tz.tzv-phone .dealer-tag { display: none; }
@@ -815,3 +815,12 @@ input[readonly] { opacity: .75; }
 .seat.folded .seat-box > *:not(.markers) { opacity: .5; }
 .seat.folded .figure, .seat.folded .hole { opacity: 1 !important; filter: grayscale(.7) brightness(.55); }
 .fly-card.muck.go { transform: translate(-50%, -50%) rotate(var(--rot, 200deg)) scale(.7); }
+.table-area.tz.tzv-phone .pile { scale: .62; }
+.table-area.tzv .center { transform: translate(-50%, 0); }
+/* en el celular, durante la mano, "Mano #" y "All-in" ya están en el panel de abajo: dejan lugar al pozo */
+.table-area.tzv-phone .center.in-hand .status-line { display: none; }
+.table-area.tzv-phone .center:not(.in-hand) .status-line { font-size: .78rem; }
+.table-area.tzv-phone .center .next-line { display: none; }
+.table-area.tzv-phone .result-banner { max-width: 15.5em; font-size: .8rem; padding: .35em .6em; }
+.table-area.tzv-phone .bonus-banner { font-size: .75rem; }
+@media (max-width: 560px) { .bust-box { padding: 8px 10px; gap: 6px; } .bust-title { font-size: .95rem; } .bust-box .actions .btn { padding-block: .5em; } }

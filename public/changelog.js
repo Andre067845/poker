@@ -1,7 +1,19 @@
 // Novedades de wakapoker. En cada actualización: subir VERSION y agregar la entrada nueva ARRIBA de todo.
-export const VERSION = '1.03';
+export const VERSION = '1.04';
 
 export const CHANGELOG = [
+  {
+    version: '1.04',
+    date: '2026-12-29',
+    title: 'Cartas de a una otra vez y fichas que no tapan',
+    changes: [
+      'Arreglado: las cartas comunitarias vuelven a salir de a una y darse vuelta una por una (también en el all-in), aunque alguien escriba o cambie el panel en ese momento.',
+      'En el all-in hay un poco más de pausa entre el flop, el turn y el river.',
+      'En el celular, las fichas del bote van debajo de "Bote" y ya no tapan las cartas.',
+      'Las cartas comunitarias quedan siempre a la misma altura: al terminar la mano el cartel del ganador ya no tapa a los jugadores de arriba.',
+      'El aviso de "Te quedaste sin fichas" es más chico para que se vea la mesa.',
+    ],
+  },
   {
     version: '1.03',
     date: '2026-12-28',

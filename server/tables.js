@@ -850,7 +850,7 @@ class Room {
       ro.shown = ro.shown < 3 ? 3 : ro.shown + 1;
       this.broadcast();
       // un poco más de suspenso antes del river
-      this.runoutTimer = setTimeout(step, ro.shown === 4 ? base * 1.25 : ro.shown === 5 ? base : base * 1.1);
+      this.runoutTimer = setTimeout(step, ro.shown === 5 ? base : base * 1.3);
     };
     this.runoutTimer = setTimeout(step, base * 0.9);
   }

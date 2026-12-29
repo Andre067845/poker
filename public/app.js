@@ -978,6 +978,9 @@ function renderTable(code, opts = {}) {
   const pendingAnims = new Map(); // asiento -> tipo de acción recién hecha
   let lastHandNo = null;
   let lastBoardLen = 0;
+  // reparto de cada carta comunitaria: cuándo empezó, para que un redibujo no corte la animación
+  let boardAnim = { key: null, t: [] };
+  let lastDrawSize = '';
   let lastResultAt = null;
   let chatOpen = false;
   let unread = 0;
@@ -1277,7 +1280,8 @@ function renderTable(code, opts = {}) {
   // Pozo: las fichas se van sumando por mano; cada una tiene su lugar fijo (no salta al redibujar).
   let pileHand = null; let pileColors = []; let pileDrawn = 0; let lastCollected = 0; let pileFadeFor = null;
   let prevBets = new Map(); let prevHandKey = null;
-  let shownHand = null; let shownSeats = new Set();
+  let shownHand = null; let shownSeats = new Map(); // asiento -> cuándo se dieron vuelta sus cartas
+  let dealStart = { hand: null, t0: 0 }; // cuándo empezó el reparto de la mano actual
   const DEAL_GAP = 120; const DEAL_DUR = 440; // ritmo del crupier
 
   function fitArea() {
@@ -1377,6 +1381,7 @@ function renderTable(code, opts = {}) {
       { offset: 0.7, transform: `translate(${dx * 0.06}px, ${dy * 0.06 - 4}px) rotate(${rot * 0.05}deg) scale(1.05)` },
       { transform: 'none', opacity: 1 },
     ], { duration: 460, delay: flyDelay, easing: 'cubic-bezier(.12,.72,.25,1)', fill: 'backwards' });
+    if (flipDelay < -170) { el.classList.remove('down'); return; } // ya se había dado vuelta
     setTimeout(() => {
       if (!el.isConnected) return;
       el.animate([{ transform: 'perspective(700px) rotateY(0deg) translateY(0)' }, { transform: 'perspective(700px) rotateY(90deg) translateY(-3px)' }], { duration: 170, easing: 'ease-in' })
@@ -1384,7 +1389,7 @@ function renderTable(code, opts = {}) {
           el.classList.remove('down');
           return el.animate([{ transform: 'perspective(700px) rotateY(-90deg) translateY(-3px)' }, { transform: 'perspective(700px) rotateY(0deg) translateY(0)' }], { duration: 220, easing: 'cubic-bezier(.2,.8,.3,1)' }).finished;
         }).catch(() => el.classList.remove('down'));
-    }, flipDelay);
+    }, Math.max(0, flipDelay));
   }
 
   function flyChips(fx, from, to, colors, { delay = 0, spread = 1 } = {}) {
@@ -1409,14 +1414,33 @@ function renderTable(code, opts = {}) {
     });
   }
 
+  // En el tapiz vertical el pozo de fichas va debajo del bote, nunca encima de las cartas.
+  let tzvPileY = null;
+  function placeTzvPile(area, main, P, inHand) {
+    const c = main.querySelector('.center');
+    const H = area.clientHeight;
+    if (c && H && (inHand || tzvPileY == null)) {
+      const r = c.getBoundingClientRect(); const ar = area.getBoundingClientRect();
+      const bottom = ((r.bottom - ar.top) / H) * 100;
+      const pileH = (30 / H) * 100;
+      tzvPileY = Math.min(72, bottom + pileH);
+    }
+    if (tzvPileY == null) return;
+    P.pile = { x: 50, y: tzvPileY };
+    const pile = main.querySelector('.pile');
+    if (pile) pile.style.top = `${tzvPileY}%`;
+  }
+
   function drawTable() {
     const area = document.getElementById('area');
     if (!area || !st) return;
     const { main, fx } = layers(area);
     fitArea(); // la geometría del tapiz depende del tamaño actual
+    { const sr = area.getBoundingClientRect(); lastDrawSize = `${Math.round(sr.width)}x${Math.round(sr.height)}`; }
     const mode = layoutMode();
     const P = posFor(mode);
     area.classList.toggle('tz', mode !== 'normal');
+    area.classList.toggle('tzv', mode === 'tzv');
     area.classList.toggle('tzv-phone', mode === 'tzv' && area.clientWidth < 560);
     const n0 = st.table.maxPlayers;
     const hand0 = st.hand;
@@ -1441,7 +1465,11 @@ function renderTable(code, opts = {}) {
     const board = h ? h.board : lr ? lr.board : [];
     const myCore = h && h.myHand ? h.myHand.core : [];
     const cardCls = (c) => (bestCards.size && !bestCards.has(c) ? 'dim' : bestCards.has(c) ? 'win' : myCore.includes(c) ? 'core' : '');
-    const flip = (i) => (i >= boardFrom ? ` flip-in down pre" data-deal="${i - boardFrom}` : '');
+    const nowT = performance.now();
+    const boardKey = h ? h.number : lr ? lr.handNumber : null;
+    if (boardAnim.key !== boardKey) boardAnim = { key: boardKey, t: [] };
+    const animating = (i) => i >= boardFrom || (boardAnim.t[i] && nowT < boardAnim.t[i].t0 + boardAnim.t[i].flipAt + 420);
+    const flip = (i) => (animating(i) ? ` flip-in down pre" data-deal="${i}` : '');
     const potTotal = h ? h.totalPot : lr ? lr.pots.reduce((a, p) => a + p.amount, 0) : 0;
     const resultHtml = () => {
       let x = `<div class="result-banner ${resultIsNew ? 'enter' : ''}">${resultText(lr)}</div>`;
@@ -1449,7 +1477,7 @@ function renderTable(code, opts = {}) {
       if (lr.shown && lr.shown.length) x += `<div class="status-line">👁 ${lr.shown.map((s) => `${esc(s.username)} mostró ${miniCards(s.cards)}`).join(' · ')}</div>`;
       if (lr.pots.length > 1) x += `<div class="pots">${lr.pots.map((p, i) => `<span class="pot">${i === 0 ? 'Principal' : `Secundario ${i}`}: ${fmt(p.amount)} → ${p.winners.map((w) => esc(w.username)).join(', ')}</span>`).join('')}</div>`;
       const tEnd = st.tournament && st.tournament.finishing;
-      x += `<div class="status-line">${tEnd ? `🏆 ¡${esc(lr.winners[0] ? lr.winners[0].username : '')} ganó el torneo!` : st.gameStarted ? 'La próxima mano empieza en unos segundos…' : ''}</div>`;
+      x += `<div class="status-line next-line">${tEnd ? `🏆 ¡${esc(lr.winners[0] ? lr.winners[0].username : '')} ganó el torneo!` : st.gameStarted ? 'La próxima mano empieza en unos segundos…' : ''}</div>`;
       return x;
     };
     const waitingText = () => {
@@ -1483,7 +1511,9 @@ function renderTable(code, opts = {}) {
       } else {
         center += `<div class="status-line">${waitingText()}</div>`;
       }
-      html += `<div class="center">${center}</div>`;
+      // en el tapiz vertical las cartas quedan siempre a la misma altura y lo demás crece hacia abajo
+      const cTop = mode === 'tzv' ? ` style="top:${fp({ x: 50, y: 39 }).y.toFixed(2)}%"` : '';
+      html += `<div class="center${h ? ' in-hand' : ''}"${cTop}>${center}</div>`;
     }
     html = (mode === 'normal' ? '<div class="felt"></div>' : `<div class="felt tzfelt ${mode}">${feltInner}</div>`) + html;
     html += `<div class="dealer-fig" style="left:${P.dealer.x}%;top:${P.dealer.y}%" aria-label="Crupier">
@@ -1514,7 +1544,10 @@ function renderTable(code, opts = {}) {
     }
 
     // ---- asientos
-    if (handKey !== shownHand) { shownHand = handKey; shownSeats = new Set(); }
+    if (handKey !== shownHand) { shownHand = handKey; shownSeats = new Map(); }
+    if (newHand && h) dealStart = { hand: h.number, t0: nowT };
+    const dealEl = h && dealStart.hand === h.number ? nowT - dealStart.t0 : Infinity;
+    const dealTotal = h ? (2 * h.dealOrder.length) * DEAL_GAP + DEAL_DUR + 400 : 0;
     const nowShown = new Set();
     const dealer = st.dealerSeat;
     const now = Date.now() + clockOffset;
@@ -1535,12 +1568,14 @@ function renderTable(code, opts = {}) {
       else if (s.hasCards) inner = `${cardHtml(null)}${cardHtml(null)}`;
       const anim = pendingAnims.get(i);
       const animCls = anim === 'check' ? 'knock' : (anim === 'bet' || anim === 'raise' || anim === 'call' || anim === 'allin') ? 'push' : '';
-      const dealOrder = newHand && h ? h.dealOrder.indexOf(i) : -1;
+      // si se redibuja en medio del reparto o de dar vuelta cartas, la animación sigue donde iba (no salta)
+      const dealOrder = h && dealEl < dealTotal ? h.dealOrder.indexOf(i) : -1;
+      const shownAt = shownSeats.get(i);
       if (dealOrder >= 0 && inner) {
         const cards = s.cards && (!me || s.hasCards) ? s.cards.map((c) => cardHtml(c)) : [cardHtml(null), cardHtml(null)];
-        inner = cards.map((c, r) => `<div class="deal-in" style="animation-delay:${(r * h.dealOrder.length + dealOrder) * DEAL_GAP + DEAL_DUR - 40}ms">${c}</div>`).join('');
-      } else if (inner && s.cards && !me && !shownSeats.has(i) && handKey != null) {
-        inner = `<div class="flip-up">${inner}</div>`; // se dan vuelta las cartas (all-in o showdown)
+        inner = cards.map((c, r) => `<div class="deal-in" style="animation-delay:${Math.round((r * h.dealOrder.length + dealOrder) * DEAL_GAP + DEAL_DUR - 40 - dealEl)}ms">${c}</div>`).join('');
+      } else if (inner && s.cards && !me && handKey != null && (shownAt == null || nowT - shownAt < 520)) {
+        inner = `<div class="flip-up" style="animation-delay:${shownAt == null ? 0 : -Math.round(nowT - shownAt)}ms">${inner}</div>`; // se dan vuelta las cartas (all-in o showdown)
       }
       if (s.cards && !me) nowShown.add(i);
       const figure = `<div class="figure">${avatarSvg(s.avatar, { title: s.username })}${handsHtml(s.avatar, inner, animCls)}</div>`;
@@ -1587,17 +1622,27 @@ function renderTable(code, opts = {}) {
       }
     }
     main.innerHTML = html + bubbleHtml;
-    nowShown.forEach((x) => shownSeats.add(x));
+    if (mode === 'tzv') placeTzvPile(area, main, P, !!h);
+    nowShown.forEach((x) => { if (!shownSeats.has(x)) shownSeats.set(x, nowT); });
     // cartas comunitarias nuevas: del crupier al paño, boca abajo, y se dan vuelta
     const fresh = [...main.querySelectorAll('.card.flip-in[data-deal]')];
-    const flop = fresh.length >= 3;
+    const flop = boardNow - boardFrom >= 3;
+    let dealtNew = false;
     fresh.forEach((el) => {
-      const k = Number(el.dataset.deal);
-      const fly = k * 150;
-      const flipAt = flop ? 2 * 150 + 460 + 140 + k * 200 : 460 + 160;
-      dealBoardCard(el, P.dealer, fly, flipAt);
+      const i = Number(el.dataset.deal);
+      let a = i >= boardFrom ? null : boardAnim.t[i];
+      if (!a) {
+        // carta nueva: de a una, y en el flop las tres seguidas
+        const k = i - boardFrom;
+        a = { t0: nowT, fly: k * 150, flipAt: flop ? 2 * 150 + 460 + 140 + k * 200 : 460 + 160 };
+        boardAnim.t[i] = a;
+        dealtNew = true;
+      }
+      // si se redibujó en medio del reparto, la animación sigue desde donde iba
+      const el0 = nowT - a.t0;
+      dealBoardCard(el, P.dealer, a.fly - el0, a.flipAt - el0);
     });
-    if (fresh.length) setTimeout(() => sounds.play('deal'), 120);
+    if (dealtNew) setTimeout(() => sounds.play('deal'), 120);
     main.querySelectorAll('[data-sit]').forEach((b) => b.addEventListener('click', () => sitModal(Number(b.dataset.sit))));
 
     // ---- animaciones (en la capa fx, que no se borra al redibujar)
@@ -1795,7 +1840,7 @@ function renderTable(code, opts = {}) {
       const tt = st.tournament;
       panel.innerHTML = `<div class="bust-box">
         <div><div class="bust-title">😬 Te quedaste sin fichas</div>
-          <div class="muted small">Podés <b>recomprar por ${bs(tt.entry)}</b> y seguir con ${num(tt.startingChips)} fichas (va entera al pozo de premios), o <b>observar</b>: quedás eliminado y seguís mirando el torneo. Si no elegís, en <b data-ends-local="${Date.now() + rb.bustLeftMs}">${mmss(rb.bustLeftMs)}</b> pasás a observar.</div></div>
+          <div class="muted small">Recomprá y seguís con ${num(tt.startingChips)} fichas (va al pozo), u observá el torneo. Elegí en <b data-ends-local="${Date.now() + rb.bustLeftMs}">${mmss(rb.bustLeftMs)}</b>.</div></div>
         <div class="actions"><button class="btn primary" id="p-trebuy">💵 Recomprar · ${bs(tt.entry)}</button><button class="btn" id="p-tdecline">👀 Observar</button></div>
       </div>`;
       panel.classList.remove('my-turn');
@@ -2064,12 +2109,18 @@ function renderTable(code, opts = {}) {
   let stageRaf = 0;
   const stageEl = document.querySelector('.table-stage');
   const stageObs = window.ResizeObserver && stageEl ? new ResizeObserver(() => {
-    const r = stageEl.getBoundingClientRect();
-    const key = `${Math.round(r.width)}x${Math.round(r.height)}`;
-    if (key === stageSize) return;
-    stageSize = key;
     cancelAnimationFrame(stageRaf);
-    stageRaf = requestAnimationFrame(() => { if (st) drawTable(); });
+    stageRaf = requestAnimationFrame(() => {
+      fitArea();
+      const ar = document.getElementById('area');
+      if (!ar || !st) return;
+      const r = ar.getBoundingClientRect();
+      const key = `${Math.round(r.width)}x${Math.round(r.height)}`;
+      // solo si la mesa quedó de otro tamaño que en el último dibujo
+      if (key === stageSize || key === lastDrawSize) { stageSize = key; return; }
+      stageSize = key;
+      drawTable();
+    });
   }) : null;
   if (stageObs) stageObs.observe(stageEl);
   const beforeUnload = (e) => { if (st && st.hand && st.mySeat != null && st.seats[st.mySeat] && st.seats[st.mySeat].hasCards) { e.preventDefault(); e.returnValue = ''; } };

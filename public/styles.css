@@ -874,23 +874,26 @@ input[readonly] { opacity: .75; }
 }
 @media (max-width: 380px) { #t-title { display: none; } }
 
-/* ---------- /masaje: manos en los hombros */
-.massage { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; pointer-events: none; z-index: 0;
+/* ---------- /masaje: alguien detrás, con las manos en los hombros */
+.av-wrap { position: relative; width: 100%; transform-origin: 50% 95%; animation: relax 1.2s ease-in-out var(--kd, 0ms) infinite; }
+.av-wrap .avatar-svg { position: relative; z-index: 1; }
+.m-arms, .m-hands { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none;
   animation: massageLife 6s linear var(--md, 0ms) both; }
-.figure .avatar-svg { position: relative; z-index: 0; }
-.figure .hands { z-index: 2; }
-.figure .massage { z-index: 1; }
-.av-wrap { position: relative; width: 100%; }
-.mhand { position: absolute; width: 27%; top: 58%; filter: drop-shadow(0 2px 2px rgba(0,0,0,.45)); transform-origin: 50% 10%; }
-.mhand.l { left: 9%; rotate: 8deg; animation: knead .55s ease-in-out infinite; }
-.mhand.r { right: 9%; rotate: -8deg; animation: knead .55s ease-in-out .27s infinite; }
-@keyframes knead { 0%, 100% { transform: translateY(0) scaleY(1); } 50% { transform: translateY(9%) scaleY(.86) scaleX(1.06); } }
-@keyframes massageLife { 0% { opacity: 0; translate: 0 -18%; } 6% { opacity: 1; translate: 0 0; } 92% { opacity: 1; translate: 0 0; } 100% { opacity: 0; translate: 0 -12%; } }
-.figure.massaged .avatar-svg { animation: relax 1.1s ease-in-out infinite; transform-origin: 50% 90%; }
+.m-arms { z-index: 0; }
+.m-hands { z-index: 2; filter: drop-shadow(0 .5px .6px rgba(0,0,0,.45)); }
+.figure .hands { z-index: 3; }
+.m-arms .ma, .m-hands .mh { transform-box: fill-box; transform-origin: 50% 0; }
+.m-hands .mh { animation: knead .6s ease-in-out var(--kd, 0ms) infinite; }
+.m-arms .ma { animation: kneadArm .6s ease-in-out var(--kd, 0ms) infinite; }
+.m-hands .mh.r, .m-arms .ma.r { animation-delay: calc(var(--kd, 0ms) - 300ms); }
+@keyframes knead { 0%, 100% { transform: translate(0, 0) scale(1, 1); } 50% { transform: translate(0, 1.6px) scale(1.05, .9); } }
+@keyframes kneadArm { 0%, 100% { transform: translate(0, 0); } 50% { transform: translate(0, 1.6px); } }
+@keyframes massageLife { 0% { opacity: 0; translate: 0 -14%; } 7% { opacity: 1; translate: 0 0; } 92% { opacity: 1; translate: 0 0; } 100% { opacity: 0; translate: 0 -10%; } }
 @keyframes relax { 0%, 100% { rotate: -2deg; } 50% { rotate: 2deg; } }
-.massage-ah { position: absolute; left: 78%; top: -8%; translate: -50% 0; font-size: 15px; animation: ahFloat 2s ease-in-out infinite; }
-@keyframes ahFloat { 0%, 100% { transform: translateY(0); opacity: .85; } 50% { transform: translateY(-5px); opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .mhand, .figure.massaged .avatar-svg, .massage-ah { animation: none; } }
+.massage-ah { position: absolute; left: 80%; top: -10%; z-index: 3; font-size: 15px; line-height: 1; animation: ahFloat 2s ease-in-out infinite, massageLife 6s linear var(--md, 0ms) both; }
+@keyframes ahFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-5px); } }
+@media (max-width: 700px) { .massage-ah { font-size: 12px; } }
+@media (prefers-reduced-motion: reduce) { .av-wrap, .m-hands .mh, .m-arms .ma, .massage-ah { animation: none; } }
 /* globo del jugador de arriba al medio: al costado (no tapa al crupier ni queda bajo la barra) */
 .bubble-anchor.side .bubble { bottom: auto; top: calc(-30px * var(--ss, 1)); left: calc(56px * var(--ss, 1)); transform: none; animation: popSide .2s ease-out; }
 .bubble-anchor.side .bubble::after { left: -10px; top: 50%; bottom: auto; transform: translateY(-50%); border: 6px solid transparent; border-right-color: #fff; border-top-color: transparent; }

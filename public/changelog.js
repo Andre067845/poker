@@ -1,7 +1,18 @@
 // Novedades de wakapoker. En cada actualización: subir VERSION y agregar la entrada nueva ARRIBA de todo.
-export const VERSION = '1.05';
+export const VERSION = '1.06';
 
 export const CHANGELOG = [
+  {
+    version: '1.06',
+    date: '2026-12-30',
+    title: 'Personajes de tamaño normal y masajes en los hombros',
+    changes: [
+      'Arreglado: los personajes y sus cajas volvieron a su tamaño normal. Se achicaban aunque hubiera pocos jugadores en la mesa.',
+      'Solo con la mesa llena en una pantalla chica se achican un poco, y nunca tanto como antes.',
+      'Si un jugador queda pegado al borde o a otro, se corre un poquito en vez de achicar a todos.',
+      'El masaje ahora se ve bien: las manos quedan apoyadas en los hombros, con los dedos hacia adelante, y los brazos van por detrás de la cabeza, como alguien parado atrás.',
+    ],
+  },
   {
     version: '1.05',
     date: '2026-12-30',

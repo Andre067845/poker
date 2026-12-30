@@ -987,13 +987,24 @@ function renderTable(code, opts = {}) {
   let tableDrawn = false;
   let massageTimer = 0;
   const MASSAGE_MS = 6000;
-  // una mano de otra persona, que viene de atrás y se apoya en el hombro
-  const MASSAGE_HAND = (side) => `<svg class="mhand ${side}" viewBox="0 0 30 46" aria-hidden="true">
-    <rect x="7" y="0" width="16" height="17" rx="5" fill="#6b4fa0"/><rect x="7" y="13" width="16" height="4" fill="#57408a"/>
-    <ellipse cx="15" cy="24" rx="10" ry="8.5" fill="#f1c9a0"/>
-    <rect x="5.5" y="25" width="4.2" height="15" rx="2.1" fill="#f1c9a0"/><rect x="10.3" y="26" width="4.2" height="17" rx="2.1" fill="#f1c9a0"/>
-    <rect x="15.1" y="26" width="4.2" height="17" rx="2.1" fill="#f1c9a0"/><rect x="19.9" y="25" width="4.2" height="14" rx="2.1" fill="#f1c9a0"/>
-    <path d="M7 34 Q15 37 24 34" stroke="#d9a77e" stroke-width="1" fill="none"/></svg>`;
+  // masaje: alguien parado detrás. Los brazos van detrás del personaje y las manos encima de los hombros.
+  // Se dibujan con la misma grilla (0-100) que el personaje, así caen justo en sus hombros.
+  const M_SKIN = '#f3cba5'; const M_SKIN_D = '#c9976e';
+  const mArm = (side) => {
+    const f = side === 'r' ? 'transform="translate(100 0) scale(-1 1)"' : '';
+    // el antebrazo sube desde el hombro y se pierde detrás de la cabeza
+    return `<g ${f}><g class="ma ${side}"><path d="M27 77 L35 56 L42 34" stroke="#e9eef2" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      <path d="M27 77 L35 56" stroke="#b9c3cc" stroke-width="1" fill="none" transform="translate(-4.6 -1.2)"/>
+      <path d="M26.6 77.5 L29.2 70.6" stroke="#25a99a" stroke-width="10.5" stroke-linecap="butt"/></g></g>`;
+  };
+  const mHand = (side) => {
+    const f = side === 'r' ? 'transform="translate(100 0) scale(-1 1)"' : '';
+    const fing = [[18.6, 90.5], [22.6, 92], [26.6, 92], [30.6, 90]].map(([x, y]) => `<rect x="${x}" y="78" width="3.9" height="${y - 78}" rx="1.95" fill="${M_SKIN}" stroke="${M_SKIN_D}" stroke-width=".55"/>`).join('');
+    return `<g ${f}><g class="mh ${side}">${fing}<path d="M17.8 79.5 Q18 72.5 26 71.5 Q34 72 35 79.5 Q26.5 83 17.8 79.5 Z" fill="${M_SKIN}" stroke="${M_SKIN_D}" stroke-width=".6"/>
+      <path d="M20.5 79.6 l0 1.4 M24.5 80.3 l0 1.4 M28.5 80.3 l0 1.4 M32.4 79.6 l0 1.4" stroke="${M_SKIN_D}" stroke-width=".55" stroke-linecap="round"/></g></g>`;
+  };
+  const MASSAGE_ARMS = `<svg class="m-arms" viewBox="0 0 100 100" aria-hidden="true">${mArm('l')}${mArm('r')}</svg>`;
+  const MASSAGE_HANDS = `<svg class="m-hands" viewBox="0 0 100 100" aria-hidden="true">${mHand('l')}${mHand('r')}</svg>`;
   let chatOpen = false;
   let unread = 0;
   const chatIds = new Set();
@@ -1429,17 +1440,18 @@ function renderTable(code, opts = {}) {
   const moved = (a, dx, dy) => ({ l: a.l + dx, r: a.r + dx, t: a.t + dy, b: a.b + dy });
   const inset = (a, k) => ({ l: a.l + k, r: a.r - k, t: a.t + k, b: a.b - k });
   const unionR = (rs) => (rs.length ? { l: Math.min(...rs.map((r) => r.l)), t: Math.min(...rs.map((r) => r.t)), r: Math.max(...rs.map((r) => r.r)), b: Math.max(...rs.map((r) => r.b)) } : null);
-  const SEAT_SCALES = [1, 0.93, 0.86, 0.8, 0.74, 0.68, 0.62, 0.56, 0.5];
+  // tamaño normal siempre que entren; solo con la mesa llena en una pantalla chica se achican (mínimo 0.6)
+  const SEAT_SCALES = [1, 0.94, 0.88, 0.82, 0.76, 0.7, 0.65, 0.6];
   let pileSpot = { key: null, x: 0, y: 0 };
   /** Elige, de una lista de corrimientos, el primero que no pisa nada (o el que menos pisa). */
-  function bestSpot(r, offsets, obstacles, lim) {
+  function bestSpot(r, offsets, obstacles, lim, oobW = 40) {
     let best = null;
     for (const [dx, dy] of offsets) {
       const m = moved(r, dx, dy);
       let sc = 0;
       for (const o of obstacles) sc += inter(m, o);
       // fuera del área de la mesa también cuenta
-      sc += Math.max(0, lim.l - m.l) * 40 + Math.max(0, m.r - lim.r) * 40 + Math.max(0, lim.t - m.t) * 40 + Math.max(0, m.b - lim.b) * 40;
+      sc += (Math.max(0, lim.l - m.l) + Math.max(0, m.r - lim.r) + Math.max(0, lim.t - m.t) + Math.max(0, m.b - lim.b)) * oobW;
       if (!best || sc < best.sc - 1) best = { dx, dy, sc };
       if (sc < 1) break;
     }
@@ -1457,16 +1469,21 @@ function renderTable(code, opts = {}) {
     // 1) tamaño de los jugadores: el más grande con el que nadie se pisa
     // el jugador completo: caja, personaje, manos y cartas (algunas partes se salen de la caja)
     const seatRect = (el) => unionR([el, ...el.querySelectorAll('.figure, .avatar-svg, .hands, .hand-cards .card, .seat-box')].map(rectOf).filter((r) => r.r > r.l));
+    // el que se sale un poco de la pantalla después se corre adentro (paso 2), así que se mide ya corrido:
+    // achicar a todos solo se justifica si se pisan entre ellos o tapan las cartas
+    const clampIn = (r) => {
+      let dx = 0; let dy = 0;
+      if (r.t < lim.t + 2) dy = lim.t + 2 - r.t; else if (r.b > lim.b - 2) dy = lim.b - 2 - r.b;
+      if (r.l < lim.l + 2) dx = lim.l + 2 - r.l; else if (r.r > lim.r - 2) dx = lim.r - 2 - r.r;
+      return moved(r, dx, dy);
+    };
     const seatScore = () => {
-      const rs = seats.map((el) => inset(seatRect(el), 3));
+      const rs = seats.map((el) => inset(clampIn(seatRect(el)), 4));
       const br = boardEls.map(rectOf);
       let sc = 0;
       for (let i = 0; i < rs.length; i++) {
         for (let j = i + 1; j < rs.length; j++) sc += inter(rs[i], rs[j]);
-        for (const b of br) sc += inter(rs[i], b) * 4;
-        const w = rs[i].r - rs[i].l; const hh = rs[i].b - rs[i].t;
-        sc += (Math.max(0, lim.t - rs[i].t) + Math.max(0, rs[i].b - lim.b)) * w * 0.5;
-        sc += (Math.max(0, lim.l - rs[i].l) + Math.max(0, rs[i].r - lim.r)) * hh * 0.5;
+        for (const b of br) sc += inter(rs[i], b) * 3;
       }
       return sc;
     };
@@ -1502,13 +1519,22 @@ function renderTable(code, opts = {}) {
       if (r.l < lim.l + 2) dx = lim.l + 2 - r.l;
       else if (r.r > lim.r - 2) dx = lim.r - 2 - r.r;
       const r1 = moved(r, dx, dy);
-      if (boardNow.some((b) => inter(inset(r1, 1), b) > 0)) {
-        const B = unionR(boardNow);
+      // los que ya se acomodaron cuentan donde quedaron (placed); los que faltan, donde están
+      const others = seats.slice(seats.indexOf(el) + 1).map((x) => inset(seatRect(x), 3));
+      const hitsBoard = boardNow.some((b) => inter(inset(r1, 1), b) > 0);
+      const hitsSeat = placed.some((o) => inter(inset(r1, 3), o) > 40);
+      if (hitsBoard || hitsSeat) {
+        const B = unionR(boardNow) || r1;
         const offs = [[0, 0]];
         const toL = B.l - 3 - r1.r; const toR = B.r + 3 - r1.l; const toT = B.t - 3 - r1.b; const toB = B.b + 3 - r1.t;
-        offs.push([toL, 0], [toR, 0], [0, toT], [0, toB], [toL, toT], [toR, toT], [toL, toB], [toR, toB]);
-        const others = seats.filter((x) => x !== el).map((x) => inset(seatRect(x), 3));
-        const sp = bestSpot(r1, offs, [...boardNow, ...boardNow, ...boardNow, ...boardNow, ...boardNow, ...others, ...placed], lim);
+        if (hitsBoard) offs.push([toL, 0], [toR, 0], [0, toT], [0, toB], [toL, toT], [toR, toT], [toL, toB], [toR, toB]);
+        // pasitos en las 8 direcciones para despegarse de otro jugador
+        for (const d of [8, 16, 24, 34, 46]) for (const [ux, uy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]]) offs.push([ux * d, uy * d]);
+        // solo empujoncitos (nunca cruzar la mesa) y, entre los lugares libres, el más cercano
+        const maxMove = Math.max(30, (r1.b - r1.t) * 0.55);
+        const near = offs.filter(([x, y]) => Math.hypot(x, y) <= maxMove).sort((p, q) => Math.hypot(p[0], p[1]) - Math.hypot(q[0], q[1]));
+        // salirse de la pantalla es peor que rozar a otro jugador
+        const sp = bestSpot(r1, near, [...boardNow, ...boardNow, ...boardNow, ...boardNow, ...boardNow, ...others, ...placed], lim, (r1.b - r1.t + r1.r - r1.l) * 4);
         if (sp) { dx += sp.dx; dy += sp.dy; }
       }
       placed.push(inset(moved(r, dx, dy), 3));
@@ -1746,9 +1772,10 @@ function renderTable(code, opts = {}) {
       // masaje (/masaje nombre): unas manos en los hombros; sigue donde iba aunque se redibuje
       const mLeft = s.massage ? s.massage.until - now : 0;
       if (mLeft > 0) massageNext = Math.min(massageNext, mLeft);
-      const massage = mLeft > 0 ? `<div class="massage" style="--md:${Math.round(mLeft - MASSAGE_MS)}ms" title="Masaje de parte de ${esc(s.massage.from)}">${MASSAGE_HAND('l')}${MASSAGE_HAND('r')}<span class="massage-ah">😌</span></div>` : '';
       const av = avatarSvg(s.avatar, { title: s.username });
-      const figure = `<div class="figure${mLeft > 0 ? ' massaged' : ''}">${mLeft > 0 ? `<div class="av-wrap">${av}${massage}</div>` : av}${handsHtml(s.avatar, inner, animCls)}</div>`;
+      // --md: cuánto lleva el masaje; --kd: fase del amasado (así no se reinicia cuando se redibuja la mesa)
+      const massaged = mLeft > 0 ? `<div class="av-wrap" style="--md:${Math.round(mLeft - MASSAGE_MS)}ms;--kd:${-(now % 1200)}ms" title="Masaje de parte de ${esc(s.massage.from)}">${MASSAGE_ARMS}${av}${MASSAGE_HANDS}<span class="massage-ah">😌</span></div>` : '';
+      const figure = `<div class="figure${mLeft > 0 ? ' massaged' : ''}">${mLeft > 0 ? massaged : av}${handsHtml(s.avatar, inner, animCls)}</div>`;
       let marks = '';
       if (dealer === i) marks += '<span class="mk d" title="Dealer">D</span>';
       if (h && h.sbSeat === i) marks += '<span class="mk sb" title="Small blind">SB</span>';

@@ -101,6 +101,7 @@ class Room {
     this.closing = false;
     this.chat = []; // últimos mensajes (en memoria)
     this.chatTimes = new Map(); // userId -> marcas de tiempo recientes (anti-spam)
+    this.massageTimes = new Map(); // userId -> último /masaje pedido
     this.vote = null; // votación para expulsar en curso
     this.tcfg = table.tourney ? JSON.parse(table.tourney) : null; // configuración del torneo (si es torneo)
     this.ts = null; // estado del torneo de la sesión actual
@@ -998,12 +999,41 @@ class Room {
     if (recent.length >= 6) throw new UserError('Estás enviando mensajes muy rápido. Esperá unos segundos.');
     recent.push(now);
     this.chatTimes.set(user.id, recent);
+    // comando: /masaje nombre
+    if (quick == null && /^\/masajes?(\s|$)/i.test(msg)) return this.massage(user, msg.replace(/^\/masajes?/i, ''));
+    if (quick == null && /^\/[a-záéíóúñ]+(\s|$)/i.test(msg)) throw new UserError('Ese comando no existe. Probá con /masaje y el nombre de un jugador.');
     const si = this.seatOf(user.id);
     const m = { id: `${now}-${user.id}-${recent.length}`, userId: user.id, username: user.username, seat: si >= 0 ? si : null, text: msg, quick: quick != null, at: now };
     this.chat.push(m);
     if (this.chat.length > 60) this.chat.shift();
     this.io.to(this.roomName).emit('table:chat', m);
     return m;
+  }
+
+  /** /masaje nombre: unas manos le hacen masajes en los hombros al jugador nombrado. */
+  massage(user, rawName) {
+    const name = String(rawName || '').trim().replace(/^["'«“@]+/, '').replace(/["'»”]+$/, '').trim();
+    if (!name) throw new UserError('Escribí /masaje y el nombre del jugador. Por ejemplo: /masaje Andre');
+    const norm = (x) => String(x).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const want = norm(name);
+    const seated = this.seats.map((s, i) => (s ? { s, i } : null)).filter(Boolean);
+    let target = seated.find((x) => norm(x.s.username) === want);
+    if (!target) {
+      const pref = seated.filter((x) => norm(x.s.username).startsWith(want));
+      if (pref.length > 1) throw new UserError(`Hay varios jugadores que empiezan así: ${pref.map((x) => x.s.username).join(', ')}. Escribí el nombre completo.`);
+      target = pref[0];
+    }
+    if (!target) throw new UserError(`No hay ningún jugador sentado en la mesa que se llame «${name.slice(0, 30)}»`);
+    const now = Date.now();
+    const last = this.massageTimes.get(user.id) || 0;
+    if (now - last < Room.MASSAGE_COOLDOWN_MS) throw new UserError('Esperá unos segundos antes de pedir otro masaje.');
+    this.massageTimes.set(user.id, now);
+    const t = target.s;
+    t.massage = { until: now + Room.MASSAGE_MS, from: user.username };
+    this._systemChat(t.userId === user.id ? `💆 ${user.username} se pidió un masaje` : `💆 ${user.username} le pidió un masaje para ${t.username}`);
+    this.emitEvent({ kind: 'massage', seat: target.i, from: user.username, to: t.username });
+    this.broadcast();
+    return { massage: true, to: t.username };
   }
 
   // ------------------------------------------------------------------ votación para expulsar
@@ -1172,6 +1202,7 @@ class Room {
         leaving: s.leaving,
         pendingRebuy: s.pendingRebuys.reduce((a, r) => a + r.amount, 0),
         deciding: !!(this.ts && this.ts.busts && this.ts.busts[s.userId]),
+        massage: s.massage && s.massage.until > Date.now() ? { until: s.massage.until, from: s.massage.from } : null,
         tRebuyPending: !!s.tRebuyPending,
         waiting: !!(this.session && this.session.game_started && h && !hp),
       };
@@ -1368,5 +1399,8 @@ class TableManager {
     });
   }
 }
+
+Room.MASSAGE_MS = 6000;
+Room.MASSAGE_COOLDOWN_MS = 8000;
 
 module.exports = { TableManager, validateTableSettings, minBuyinFor, publicTable };

@@ -958,3 +958,49 @@ test('torneo con recompras: solo al quedarse sin fichas, la entrada completa, va
   const st = (await cs[names.indexOf(rebuyer.username)].get('/api/account')).data.account;
   assert.equal(st.totals.net, rebuyer.balance, 'en Cuenta la recompra cuenta como otra entrada');
 });
+
+test('/masaje nombre: manos en los hombros del jugador, con errores claros y sin abusar', async (t) => {
+  const inst = createApp({ dbFile: ':memory:', resultDelayMs: 60000, graceMs: 60000 });
+  const port = await inst.listen(0);
+  const base = `http://127.0.0.1:${port}`;
+  const a = client(base); const b = client(base); const c = client(base);
+  await a.post('/api/auth/name', { username: 'Andre' });
+  await b.post('/api/auth/name', { username: 'Joaquín' });
+  await c.post('/api/auth/name', { username: 'Joaco' });
+  const code = (await a.post('/api/tables', { name: 'Masajes', maxPlayers: 4, startingStack: 500, smallBlind: 5, bigBlind: 10, turnSeconds: 30, allowRebuy: false, maxBuyin: 500 })).data.table.code;
+  const sa = a.socket(); const sb = b.socket(); const sc = c.socket();
+  t.after(async () => { sa.close(); sb.close(); sc.close(); await inst.close(); });
+  const chat = []; const events = [];
+  sb.on('table:chat', (m) => chat.push(m));
+  sb.on('table:event', (e) => events.push(e));
+  await Promise.all([sa.ready, sb.ready, sc.ready]);
+  for (const s of [sa, sb, sc]) await s.call('table:join', { code });
+  assert.ok((await sa.call('table:sit', { amount: 500, requestId: rid() })).ok);
+  assert.ok((await sb.call('table:sit', { amount: 500, requestId: rid() })).ok);
+  // c mira sin sentarse, pero puede pedir masajes
+
+  // sin acentos y sin importar mayúsculas: "joaquin" encuentra a "Joaquín"
+  const ack = await sc.call('table:chat', { text: '/masaje joaquin' });
+  assert.ok(ack.ok, ack.error);
+  await until(() => events.some((e) => e.kind === 'massage'), 2000, 'evento de masaje');
+  const ev = events.find((e) => e.kind === 'massage');
+  assert.equal(ev.to, 'Joaquín'); assert.equal(ev.from, 'Joaco');
+  await until(() => chat.some((m) => m.system && /Joaco le pidió un masaje para Joaquín/.test(m.text)), 2000, 'aviso en el chat');
+  assert.ok(!chat.some((m) => !m.system && /masaje/.test(m.text)), 'el comando no aparece como mensaje común');
+  await until(() => sb.state && sb.state.seats.find((s) => s && s.username === 'Joaquín').massage, 2000, 'masaje en el estado');
+  const m = sb.state.seats.find((s) => s && s.username === 'Joaquín').massage;
+  assert.equal(m.from, 'Joaco');
+  assert.ok(m.until > Date.now() + 4000);
+  // con comillas y prefijo único
+  assert.ok((await sb.call('table:chat', { text: '/masaje "And"' })).ok);
+  // errores
+  assert.match((await sa.call('table:chat', { text: '/masaje' })).error, /nombre del jugador/);
+  assert.match((await sa.call('table:chat', { text: '/masaje Pepito' })).error, /No hay ningún jugador/);
+  assert.match((await sa.call('table:chat', { text: '/bailar Andre' })).error, /comando no existe/);
+  // no se puede pedir otro enseguida
+  assert.match((await sc.call('table:chat', { text: '/masaje Andre' })).error, /Esperá unos segundos/);
+  // se termina solo
+  const room = inst.tables.roomByCode(code);
+  room.seats.find((s) => s && s.username === 'Joaquín').massage.until = Date.now() - 1;
+  assert.equal(room.view(room.seats.find((s) => s).userId).seats.find((s) => s && s.username === 'Joaquín').massage, null);
+});

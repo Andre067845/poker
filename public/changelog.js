@@ -1,7 +1,23 @@
 // Novedades de wakapoker. En cada actualización: subir VERSION y agregar la entrada nueva ARRIBA de todo.
-export const VERSION = '1.04';
+export const VERSION = '1.05';
 
 export const CHANGELOG = [
+  {
+    version: '1.05',
+    date: '2026-12-30',
+    title: 'Masajes y ninguna ficha encima de las cartas',
+    changes: [
+      'Nuevo: escribí /masaje y el nombre de un jugador en el chat (por ejemplo /masaje Andre) y le aparecen unas manos en los hombros haciéndole masajes. Sirve sin acentos, en minúsculas o con el comienzo del nombre.',
+      'Arreglado: las fichas de las apuestas y del bote ya no tapan nunca las cartas comunitarias, en la compu y en el celular.',
+      'Con muchos jugadores en el celular, los jugadores se achican y se acomodan solos para no pisarse ni tapar las cartas.',
+      'Al recargar la página en medio de una mano ya no se repite el reparto ni el flop.',
+      'En el celular el resultado de la mano aparece en el panel de abajo, así no tapa la mesa.',
+      'Cuando te toca en el celular vertical, el panel de botones es más compacto y se ve más mesa.',
+      'En el celular horizontal el panel de la derecha es más angosto y la mesa más grande.',
+      'Los carteles del ganador y del all-in buscan un lugar donde no tapen a nadie.',
+      'En celulares chicos se ve completa la pestaña "Cuenta" y el globo de chat del jugador de arriba ya no tapa al crupier.',
+    ],
+  },
   {
     version: '1.04',
     date: '2026-12-29',

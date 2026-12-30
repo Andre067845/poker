@@ -188,6 +188,7 @@ La mesa se adapta al espacio disponible. En celular **vertical** el panel de acc
 
 - **Mostrar mis cartas**: al terminar una mano, cualquier jugador que participó y cuyas cartas no se vieron (por ejemplo, el ganador cuando todos se retiraron, o quien se retiró) puede tocar "👁 Mostrar mis cartas" durante la pausa entre manos. Todos las ven en la mesa y queda registrado en el historial de la mano.
 - **Chat de la mesa** (botón 💬): mensajes libres de hasta 200 caracteres y frases rápidas ("Check de caballero", "Te recomiendo irte", "Te chingué", "Farol histórico", "Farol", "¿Vas de farol, verdad?", "Cagón", "Mete gay"). Cada mensaje aparece como globito sobre el asiento de quien lo envía. Hay límite anti-spam (6 mensajes cada 10 s). El chat guarda en memoria los últimos 60 mensajes de la mesa (se pierden si el servidor se reinicia).
+- **/masaje nombre** (versión 1.05): escrito en el chat, a ese jugador sentado le aparecen dos manos en los hombros que lo masajean durante 6 segundos (`Room.MASSAGE_MS`) y el chat avisa quién lo pidió. El nombre se busca sin acentos ni mayúsculas, y alcanza con el comienzo si es único. Lo puede pedir cualquiera que esté en la mesa (también quien mira), uno cada 8 segundos (`Room.MASSAGE_COOLDOWN_MS`). Otro comando con "/" avisa que no existe.
 
 ## Pendiente / limitaciones conocidas
 

@@ -810,6 +810,7 @@ function manualHtml(stt) {
     <p>Cuando queda uno, aparece el <b>podio</b> con los premios y las cuentas de <b>quién le paga a quién</b>: el resultado de cada uno es <b>premio + bono 7 y 2 − entradas pagadas</b> (la entrada más las recompras). Todo queda guardado en el historial de partidas.</p>
     <h4>10. Otras herramientas</h4>
     <p>El creador puede abrir una <b>votación para expulsar</b> a un jugador desde el chat (se decide con el 70%). En un torneo, el expulsado queda eliminado.</p>
+    <p>En el chat podés escribir <b>/masaje nombre</b> (por ejemplo <code>/masaje Andre</code>) y a ese jugador le aparecen unas manos en los hombros haciéndole masajes.</p>
   </div>`;
 }
 
@@ -936,7 +937,7 @@ function renderTable(code, opts = {}) {
   $app.innerHTML = `
   <div class="table-page">
     <div class="table-top">
-      <button class="btn small ghost" id="to-lobby" title="Volver al lobby">← Lobby</button>
+      <button class="btn small ghost" id="to-lobby" title="Volver al lobby">←<span class="hide-xs"> Lobby</span></button>
       <div class="title" id="t-title">Mesa ${esc(code)}</div>
       <span class="conn warn" id="conn">Conectando…</span>
       <button class="icon-btn chat-btn" id="t-chat" title="Chat" aria-label="Abrir chat">💬<span class="badge-n hidden" id="chat-badge">0</span></button>
@@ -961,7 +962,7 @@ function renderTable(code, opts = {}) {
         <div class="muted small">Votan los demás jugadores sentados. Se decide cuando el Sí o el No llegan al 70%.</div>
       </div>
       <div class="chat-quick" id="chat-quick"></div>
-      <form class="chat-form" id="chat-form"><input type="text" id="chat-input" maxlength="200" placeholder="Escribí un mensaje…" autocomplete="off" aria-label="Mensaje">
+      <form class="chat-form" id="chat-form"><input type="text" id="chat-input" maxlength="200" placeholder="Mensaje… (o /masaje nombre)" autocomplete="off" aria-label="Mensaje">
         <button class="btn primary">Enviar</button></form>
     </aside>
   </div>`;
@@ -982,6 +983,17 @@ function renderTable(code, opts = {}) {
   let boardAnim = { key: null, t: [] };
   let lastDrawSize = '';
   let lastResultAt = null;
+  // Primer dibujo (entrar, recargar o volver a la app con la mano empezada): se muestra todo como está, sin repetir el reparto.
+  let tableDrawn = false;
+  let massageTimer = 0;
+  const MASSAGE_MS = 6000;
+  // una mano de otra persona, que viene de atrás y se apoya en el hombro
+  const MASSAGE_HAND = (side) => `<svg class="mhand ${side}" viewBox="0 0 30 46" aria-hidden="true">
+    <rect x="7" y="0" width="16" height="17" rx="5" fill="#6b4fa0"/><rect x="7" y="13" width="16" height="4" fill="#57408a"/>
+    <ellipse cx="15" cy="24" rx="10" ry="8.5" fill="#f1c9a0"/>
+    <rect x="5.5" y="25" width="4.2" height="15" rx="2.1" fill="#f1c9a0"/><rect x="10.3" y="26" width="4.2" height="17" rx="2.1" fill="#f1c9a0"/>
+    <rect x="15.1" y="26" width="4.2" height="17" rx="2.1" fill="#f1c9a0"/><rect x="19.9" y="25" width="4.2" height="14" rx="2.1" fill="#f1c9a0"/>
+    <path d="M7 34 Q15 37 24 34" stroke="#d9a77e" stroke-width="1" fill="none"/></svg>`;
   let chatOpen = false;
   let unread = 0;
   const chatIds = new Set();
@@ -1059,6 +1071,7 @@ function renderTable(code, opts = {}) {
       sounds.play(ev.type === 'fold' ? 'fold' : ev.type === 'check' ? 'check' : 'chips');
     }
     else if (ev.kind === 'win') sounds.play('win');
+    else if (ev.kind === 'massage') sounds.play('check');
     else if (ev.kind === 'show') { sounds.play('deal'); if (st && ev.seat !== st.mySeat) toast(`${ev.username} mostró sus cartas`); }
     else if (ev.kind === 'standup' && st && ev.reason === 'disconnect') toast(`${ev.username} perdió la conexión y dejó la mesa`);
   });
@@ -1198,16 +1211,10 @@ function renderTable(code, opts = {}) {
     const ang = Math.PI / 2 + (k * 2 * Math.PI) / n;
     const mode = layoutMode();
     const narrow = mode === 'tzv' || window.matchMedia('(max-width: 700px) and (orientation: portrait)').matches;
-    let rx = narrow ? 39 : 44; let ry = narrow ? 44 : 38;
+    let rx = narrow ? 40 : 44; let ry = narrow ? 44 : 38;
     if (mode !== 'normal') { rx = tzGeom.rx; ry = tzGeom.ry; }
-    let y = 50 + ry * Math.sin(ang);
-    // que ningún jugador quede tapado por la barra de arriba ni por el panel de abajo
-    const area = document.getElementById('area');
-    const H = area ? area.clientHeight : 0;
-    if (H > 0) {
-      const top = Math.min(30, (64 / H) * 100); const bottom = 100 - Math.min(30, (50 / H) * 100);
-      y = Math.max(top, Math.min(bottom, y));
-    }
+    // (si alguno queda cortado arriba o abajo, lo corrige resolveLayout con las medidas reales)
+    const y = 50 + ry * Math.sin(ang);
     return { x: 50 + rx * Math.cos(ang), y, ang };
   }
   function lastActionText(a) {
@@ -1414,21 +1421,175 @@ function renderTable(code, opts = {}) {
     });
   }
 
-  // En el tapiz vertical el pozo de fichas va debajo del bote, nunca encima de las cartas.
-  let tzvPileY = null;
-  function placeTzvPile(area, main, P, inHand) {
-    const c = main.querySelector('.center');
-    const H = area.clientHeight;
-    if (c && H && (inHand || tzvPileY == null)) {
-      const r = c.getBoundingClientRect(); const ar = area.getBoundingClientRect();
-      const bottom = ((r.bottom - ar.top) / H) * 100;
-      const pileH = (30 / H) * 100;
-      tzvPileY = Math.min(72, bottom + pileH);
+  // ---------- acomodo final: nada tapa las cartas ni a los jugadores
+  // Después de dibujar se mide todo en píxeles reales: si los jugadores se pisan entre ellos o con las
+  // cartas se achican, el que queda cortado se corre, y las fichas (bote y apuestas) van a un lugar libre.
+  const rectOf = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; };
+  const inter = (a, b) => Math.max(0, Math.min(a.r, b.r) - Math.max(a.l, b.l)) * Math.max(0, Math.min(a.b, b.b) - Math.max(a.t, b.t));
+  const moved = (a, dx, dy) => ({ l: a.l + dx, r: a.r + dx, t: a.t + dy, b: a.b + dy });
+  const inset = (a, k) => ({ l: a.l + k, r: a.r - k, t: a.t + k, b: a.b - k });
+  const unionR = (rs) => (rs.length ? { l: Math.min(...rs.map((r) => r.l)), t: Math.min(...rs.map((r) => r.t)), r: Math.max(...rs.map((r) => r.r)), b: Math.max(...rs.map((r) => r.b)) } : null);
+  const SEAT_SCALES = [1, 0.93, 0.86, 0.8, 0.74, 0.68, 0.62, 0.56, 0.5];
+  let pileSpot = { key: null, x: 0, y: 0 };
+  /** Elige, de una lista de corrimientos, el primero que no pisa nada (o el que menos pisa). */
+  function bestSpot(r, offsets, obstacles, lim) {
+    let best = null;
+    for (const [dx, dy] of offsets) {
+      const m = moved(r, dx, dy);
+      let sc = 0;
+      for (const o of obstacles) sc += inter(m, o);
+      // fuera del área de la mesa también cuenta
+      sc += Math.max(0, lim.l - m.l) * 40 + Math.max(0, m.r - lim.r) * 40 + Math.max(0, lim.t - m.t) * 40 + Math.max(0, m.b - lim.b) * 40;
+      if (!best || sc < best.sc - 1) best = { dx, dy, sc };
+      if (sc < 1) break;
     }
-    if (tzvPileY == null) return;
-    P.pile = { x: 50, y: tzvPileY };
+    return best;
+  }
+  function resolveLayout(area, main, mode, P, inHand, handKey) {
+    const ar = area.getBoundingClientRect();
+    const sr = area.parentElement.getBoundingClientRect();
+    if (!ar.width || !ar.height) return;
+    // límite: todo el escenario visible (la mesa puede ser más chica que el lugar disponible)
+    const lim = { l: sr.left + 2, t: sr.top + 2, r: sr.right - 2, b: sr.bottom - 2 };
+    const seats = [...main.querySelectorAll('.seat')];
+    const boardEls = [...main.querySelectorAll('.center .board, .center .pots, .tz-slot, .tz-pot')];
+    const msgEls = [...main.querySelectorAll('.center .result-banner, .center .bonus-banner, .center .status-line, .tz-msg > *')];
+    // 1) tamaño de los jugadores: el más grande con el que nadie se pisa
+    // el jugador completo: caja, personaje, manos y cartas (algunas partes se salen de la caja)
+    const seatRect = (el) => unionR([el, ...el.querySelectorAll('.figure, .avatar-svg, .hands, .hand-cards .card, .seat-box')].map(rectOf).filter((r) => r.r > r.l));
+    const seatScore = () => {
+      const rs = seats.map((el) => inset(seatRect(el), 3));
+      const br = boardEls.map(rectOf);
+      let sc = 0;
+      for (let i = 0; i < rs.length; i++) {
+        for (let j = i + 1; j < rs.length; j++) sc += inter(rs[i], rs[j]);
+        for (const b of br) sc += inter(rs[i], b) * 4;
+        const w = rs[i].r - rs[i].l; const hh = rs[i].b - rs[i].t;
+        sc += (Math.max(0, lim.t - rs[i].t) + Math.max(0, rs[i].b - lim.b)) * w * 0.5;
+        sc += (Math.max(0, lim.l - rs[i].l) + Math.max(0, rs[i].r - lim.r)) * hh * 0.5;
+      }
+      return sc;
+    };
+    let best = null;
+    for (const k of SEAT_SCALES) {
+      area.style.setProperty('--ss', k);
+      if (!seats.length) break;
+      const sc = seatScore();
+      if (!best || sc < best.sc * 0.8) best = { k, sc };
+      if (sc < 30) { best = { k, sc }; break; }
+    }
+    if (best) area.style.setProperty('--ss', best.k);
+    // si ni achicando a los jugadores alcanza, se achican un poco las cartas de la mesa
+    area.style.setProperty('--bsc', 1);
+    if (best && best.sc >= 30 && boardEls.length) {
+      let bb = { b: 1, sc: best.sc };
+      for (const b of [0.9, 0.8, 0.72]) {
+        area.style.setProperty('--bsc', b);
+        const sc = seatScore();
+        if (sc < bb.sc * 0.8) bb = { b, sc };
+        if (sc < 30) { bb = { b, sc }; break; }
+      }
+      area.style.setProperty('--bsc', bb.b);
+    }
+    // 2) el que queda cortado se corre adentro, y el que todavía toca las cartas se corre al lugar libre más cercano
+    const boardNow = boardEls.map(rectOf);
+    const placed = [];
+    for (const el of seats) {
+      const r = seatRect(el);
+      let dy = 0; let dx = 0;
+      if (r.t < lim.t + 2) dy = lim.t + 2 - r.t;
+      else if (r.b > lim.b - 2) dy = lim.b - 2 - r.b;
+      if (r.l < lim.l + 2) dx = lim.l + 2 - r.l;
+      else if (r.r > lim.r - 2) dx = lim.r - 2 - r.r;
+      const r1 = moved(r, dx, dy);
+      if (boardNow.some((b) => inter(inset(r1, 1), b) > 0)) {
+        const B = unionR(boardNow);
+        const offs = [[0, 0]];
+        const toL = B.l - 3 - r1.r; const toR = B.r + 3 - r1.l; const toT = B.t - 3 - r1.b; const toB = B.b + 3 - r1.t;
+        offs.push([toL, 0], [toR, 0], [0, toT], [0, toB], [toL, toT], [toR, toT], [toL, toB], [toR, toB]);
+        const others = seats.filter((x) => x !== el).map((x) => inset(seatRect(x), 3));
+        const sp = bestSpot(r1, offs, [...boardNow, ...boardNow, ...boardNow, ...boardNow, ...boardNow, ...others, ...placed], lim);
+        if (sp) { dx += sp.dx; dy += sp.dy; }
+      }
+      placed.push(inset(moved(r, dx, dy), 3));
+      if (Math.abs(dy) < 1 && Math.abs(dx) < 1) continue;
+      const tr = `${Math.round(dx)}px ${Math.round(dy)}px`;
+      el.style.translate = tr;
+      const bub = main.querySelector(`.bubble-anchor[data-seat="${el.dataset.seat}"]`);
+      if (bub) bub.style.translate = tr;
+    }
+    const seatR = seats.map(seatRect);
+    const boardR = boardEls.map(rectOf);
+    const msgR = msgEls.map(rectOf);
+    const dealerEl = main.querySelector('.dealer-fig');
+    const fixed = [...seatR, ...boardR, ...msgR];
+    // 3) mensajes del tapiz horizontal (ganador, all-in): donde no tapen a nadie
+    const tzMsg = main.querySelector('.tz-msg');
+    if (tzMsg && tzMsg.children.length) {
+      // se mide lo que se ve (el texto), no la caja ancha que lo contiene
+      const r = unionR([...tzMsg.children].map(rectOf)) || rectOf(tzMsg);
+      const B = unionR(boardR) || r;
+      const cy = (r.t + r.b) / 2; const hh = (r.b - r.t) / 2;
+      const want = [0, (B.t - 6 - hh) - cy, (B.b + 6 + hh) - cy, (ar.top + ar.height * 0.4) - cy, (B.t - 30 - hh) - cy, (B.b + 30 + hh) - cy];
+      // tapar una carta pesa mucho más que rozar un asiento
+      const sp = bestSpot(r, want.map((dy) => [0, dy]), [...seatR, ...boardR, ...boardR, ...boardR, ...boardR], lim);
+      if (sp && sp.dy) tzMsg.style.translate = `0 ${Math.round(sp.dy)}px`;
+      fixed.push(moved(r, 0, sp ? sp.dy : 0));
+    }
+    // 4) apuestas: al lado de cada jugador, sin tapar cartas ni a otros
+    const cx = ar.left + ar.width / 2; const cyA = ar.top + ar.height / 2;
+    const betObs = [...fixed];
+    for (const el of main.querySelectorAll('.bet[data-seat]')) {
+      const r = rectOf(el);
+      const bx = (r.l + r.r) / 2; const by = (r.t + r.b) / 2;
+      let vx = cx - bx; let vy = cyA - by; const len = Math.hypot(vx, vy) || 1; vx /= len; vy /= len;
+      const px = -vy; const py = vx;
+      const offs = [[0, 0]];
+      for (const d of [18, 34, 50]) offs.push([px * d, py * d], [-px * d, -py * d], [vx * d, vy * d], [-vx * d * 0.6, -vy * d * 0.6]);
+      const sp = bestSpot(r, offs, betObs, lim);
+      if (sp && (sp.dx || sp.dy)) el.style.translate = `${Math.round(sp.dx)}px ${Math.round(sp.dy)}px`;
+      betObs.push(moved(r, sp ? sp.dx : 0, sp ? sp.dy : 0));
+    }
+    // 5) pozo de fichas: nunca encima de las cartas
     const pile = main.querySelector('.pile');
-    if (pile) pile.style.top = `${tzvPileY}%`;
+    if (pile) {
+      // se calcula con la posición final de cada ficha (las que están cayendo todavía no llegaron)
+      const k = parseFloat(getComputedStyle(pile).scale) || 1;
+      const pr = pile.getBoundingClientRect();
+      const half = 11 * k;
+      const chips = [...pile.querySelectorAll('.pchip')].map((c) => {
+        const x = pr.left + parseFloat(c.style.left) * k; const y = pr.top + parseFloat(c.style.top) * k;
+        return { l: x - half, r: x + half, t: y - half, b: y + half };
+      });
+      const r = unionR(chips);
+      if (r) {
+        let spot;
+        if (!inHand && pileSpot.key === handKey) spot = { x: pileSpot.x, y: pileSpot.y }; // al terminar la mano no salta: vuela al ganador desde donde estaba
+        else {
+          const w = r.r - r.l; const hgt = r.b - r.t;
+          const pcx = (r.l + r.r) / 2; const pcy = (r.t + r.b) / 2;
+          const B = unionR(boardR.filter((b, i) => boardEls[i].matches('.board, .tz-slot'))) || unionR(boardR);
+          const BF = unionR(boardR);
+          const cand = [[0, 0]];
+          if (B) {
+            const bcx = (B.l + B.r) / 2; const bcy = (B.t + B.b) / 2;
+            cand.push([bcx - pcx, BF.b + 8 + hgt / 2 - pcy], [bcx - pcx, B.t - 8 - hgt / 2 - pcy],
+              [BF.r + 10 + w / 2 - pcx, bcy - pcy], [BF.l - 10 - w / 2 - pcx, bcy - pcy],
+              [BF.r + 10 + w / 2 - pcx, BF.b + hgt / 2 - pcy], [BF.l - 10 - w / 2 - pcx, BF.b + hgt / 2 - pcy],
+              [bcx - pcx, BF.b + 28 + hgt / 2 - pcy]);
+          }
+          const obs = [...betObs];
+          if (dealerEl) obs.push(rectOf(dealerEl));
+          const sp = bestSpot(r, cand, obs, lim) || { dx: 0, dy: 0 };
+          // el centro de las fichas no es exactamente el punto del pozo: se corre el punto lo mismo
+          const base = { x: parseFloat(pile.style.left), y: parseFloat(pile.style.top) };
+          spot = { x: base.x + (sp.dx / ar.width) * 100, y: base.y + (sp.dy / ar.height) * 100 };
+          if (inHand) pileSpot = { key: handKey, x: spot.x, y: spot.y };
+        }
+        pile.style.left = `${spot.x}%`; pile.style.top = `${spot.y}%`;
+        P.pile = { x: spot.x, y: spot.y };
+      }
+    } else if (inHand && pileSpot.key === handKey) P.pile = { x: pileSpot.x, y: pileSpot.y };
   }
 
   function drawTable() {
@@ -1444,14 +1605,16 @@ function renderTable(code, opts = {}) {
     area.classList.toggle('tzv-phone', mode === 'tzv' && area.clientWidth < 560);
     const n0 = st.table.maxPlayers;
     const hand0 = st.hand;
-    const newHand = !!(hand0 && hand0.number !== lastHandNo);
+    const initial = !tableDrawn;
+    tableDrawn = true;
+    const newHand = !!(hand0 && hand0.number !== lastHandNo) && !initial;
     const boardNow = hand0 ? hand0.board.length : (st.lastResult ? st.lastResult.board.length : 0);
-    const boardFrom = newHand ? 0 : (hand0 && boardNow > lastBoardLen ? lastBoardLen : boardNow);
+    const boardFrom = initial ? boardNow : newHand ? 0 : (hand0 && boardNow > lastBoardLen ? lastBoardLen : boardNow);
     const dealing = newHand || boardFrom < boardNow;
     const n = st.table.maxPlayers;
     const h = st.hand;
     const lr = st.lastResult;
-    const resultIsNew = !!(lr && !h && lr.at !== lastResultAt);
+    const resultIsNew = !!(lr && !h && lr.at !== lastResultAt) && !initial;
     const winSeats = new Set(lr && !h ? lr.winners.map((w) => w.seat) : []);
     const bestCards = new Set();
     if (lr && !h) for (const s of lr.showdown) if (winSeats.has(s.seat)) (s.bestCards || []).forEach((c) => bestCards.add(c));
@@ -1529,6 +1692,7 @@ function renderTable(code, opts = {}) {
       lastCollected = collected;
       collectedNow = true;
     }
+    if (initial) { pileDrawn = pileColors.length; collectedNow = false; }
     const showPile = handKey != null && pileColors.length && !(lr && !h && pileFadeFor === lr.at && !resultIsNew);
     if (showPile) {
       const R = rng(handKey * 7919 + 13);
@@ -1552,6 +1716,7 @@ function renderTable(code, opts = {}) {
     const dealer = st.dealerSeat;
     const now = Date.now() + clockOffset;
     const curBets = new Map();
+    let massageNext = Infinity;
     for (let i = 0; i < n; i++) {
       const p = seatPos(i, n, st.mySeat);
       const s = st.seats[i];
@@ -1574,11 +1739,16 @@ function renderTable(code, opts = {}) {
       if (dealOrder >= 0 && inner) {
         const cards = s.cards && (!me || s.hasCards) ? s.cards.map((c) => cardHtml(c)) : [cardHtml(null), cardHtml(null)];
         inner = cards.map((c, r) => `<div class="deal-in" style="animation-delay:${Math.round((r * h.dealOrder.length + dealOrder) * DEAL_GAP + DEAL_DUR - 40 - dealEl)}ms">${c}</div>`).join('');
-      } else if (inner && s.cards && !me && handKey != null && (shownAt == null || nowT - shownAt < 520)) {
+      } else if (inner && s.cards && !me && handKey != null && (shownAt == null ? !initial : nowT - shownAt < 520)) {
         inner = `<div class="flip-up" style="animation-delay:${shownAt == null ? 0 : -Math.round(nowT - shownAt)}ms">${inner}</div>`; // se dan vuelta las cartas (all-in o showdown)
       }
       if (s.cards && !me) nowShown.add(i);
-      const figure = `<div class="figure">${avatarSvg(s.avatar, { title: s.username })}${handsHtml(s.avatar, inner, animCls)}</div>`;
+      // masaje (/masaje nombre): unas manos en los hombros; sigue donde iba aunque se redibuje
+      const mLeft = s.massage ? s.massage.until - now : 0;
+      if (mLeft > 0) massageNext = Math.min(massageNext, mLeft);
+      const massage = mLeft > 0 ? `<div class="massage" style="--md:${Math.round(mLeft - MASSAGE_MS)}ms" title="Masaje de parte de ${esc(s.massage.from)}">${MASSAGE_HAND('l')}${MASSAGE_HAND('r')}<span class="massage-ah">😌</span></div>` : '';
+      const av = avatarSvg(s.avatar, { title: s.username });
+      const figure = `<div class="figure${mLeft > 0 ? ' massaged' : ''}">${mLeft > 0 ? `<div class="av-wrap">${av}${massage}</div>` : av}${handsHtml(s.avatar, inner, animCls)}</div>`;
       let marks = '';
       if (dealer === i) marks += '<span class="mk d" title="Dealer">D</span>';
       if (h && h.sbSeat === i) marks += '<span class="mk sb" title="Small blind">SB</span>';
@@ -1599,10 +1769,10 @@ function renderTable(code, opts = {}) {
       }
       const bub = bubbles.get(i);
       const bubOn = !!(bub && bub.until > Date.now());
-      const bubCls = `${p.y < 34 ? ' below' : ''}${p.x < 24 ? ' to-right' : p.x > 76 ? ' to-left' : ''}`;
+      const bubCls = p.y < 34 && Math.abs(p.x - 50) < 12 ? ' side' : `${p.y < 34 ? ' below' : ''}${p.x < 24 ? ' to-right' : p.x > 76 ? ' to-left' : ''}`;
       // el globo va en su propia capa, por encima de todos los jugadores
-      if (bubOn) bubbleHtml += `<div class="bubble-anchor${bubCls}" style="left:${p.x}%;top:${p.y}%"><div class="bubble${bubCls}">${esc(bub.text)}</div></div>`;
-      html += `<div class="${cls}" style="left:${p.x}%;top:${p.y}%">
+      if (bubOn) bubbleHtml += `<div class="bubble-anchor${bubCls}" data-seat="${i}" style="left:${p.x}%;top:${p.y}%"><div class="bubble${bubCls}">${esc(bub.text)}</div></div>`;
+      html += `<div class="${cls}" data-seat="${i}" style="left:${p.x}%;top:${p.y}%">
         ${figure}
         <div class="seat-box">
           <div class="markers">${marks}</div>
@@ -1617,12 +1787,15 @@ function renderTable(code, opts = {}) {
       if (h && s.bet > 0) {
         curBets.set(i, s.bet);
         const bp = betPos(p);
-        const changed = prevHandKey !== handKey || prevBets.get(i) !== s.bet;
-        html += `<div class="bet ${changed ? 'bet-in' : ''}" style="left:${bp.x}%;top:${bp.y}%">${betStack(s.bet)}<span class="bamt">${fmt(s.bet)}</span></div>`;
+        const changed = !initial && (prevHandKey !== handKey || prevBets.get(i) !== s.bet);
+        html += `<div class="bet ${changed ? 'bet-in' : ''}" data-seat="${i}" style="left:${bp.x}%;top:${bp.y}%">${betStack(s.bet)}<span class="bamt">${fmt(s.bet)}</span></div>`;
       }
     }
     main.innerHTML = html + bubbleHtml;
-    if (mode === 'tzv') placeTzvPile(area, main, P, !!h);
+    // cuando termina un masaje se redibuja para sacar las manos
+    clearTimeout(massageTimer);
+    if (massageNext < Infinity) massageTimer = setTimeout(() => drawTable(), massageNext + 80);
+    resolveLayout(area, main, mode, P, !!h, handKey);
     nowShown.forEach((x) => { if (!shownSeats.has(x)) shownSeats.set(x, nowT); });
     // cartas comunitarias nuevas: del crupier al paño, boca abajo, y se dan vuelta
     const fresh = [...main.querySelectorAll('.card.flip-in[data-deal]')];
@@ -1810,7 +1983,7 @@ function renderTable(code, opts = {}) {
     const L = h && me && h.turnSeat === st.mySeat ? h.legal : null;
     const key = JSON.stringify([st.mySeat, h && h.number, h && h.turnId, !!L, me && me.cards, me && me.stack, me && me.ready,
       st.gameStarted, st.canStart, me && me.pendingRebuy, st.table.status, h && h.turnSeat, me && me.leaving, me && me.folded, st.canShowCards,
-      h && h.myHand && h.myHand.name, h && h.board.length,
+      h && h.myHand && h.myHand.name, h && h.board.length, !h && st.lastResult && st.lastResult.at,
       st.tournament && st.tournament.rebuy && [st.tournament.rebuy.can, st.tournament.rebuy.pending, st.tournament.rebuy.bustLeftMs != null]]);
     if (key === actionKey) return;
     actionKey = key;
@@ -1824,10 +1997,13 @@ function renderTable(code, opts = {}) {
       panel.innerHTML = '<div class="row"><b>La mesa está cerrada.</b><span class="spacer"></span><a class="btn primary" href="/historial" data-link>Ver historial</a></div>';
       return;
     }
+    // En el celular el cartel del ganador va acá abajo (en la mesa no entra sin tapar a nadie)
+    const lr0 = !h && st.lastResult;
+    const pResult = lr0 ? `<div class="p-result">${resultText(lr0)}${(lr0.bonus72 || []).map((b) => `<div>🎉 ${esc(b.username)} se lleva ${bs(b.amount)} por ganar con 7 y 2</div>`).join('')}</div>` : '';
     if (!me) {
       const free = st.seats.some((s) => !s) && !(st.tournament && st.tournament.status !== 'registro');
       const tOn = st.tournament && st.tournament.status !== 'registro';
-      panel.innerHTML = `<div class="row"><span class="muted">${tOn ? (st.tournament.myPlace ? `Quedaste ${place(st.tournament.myPlace)}. Estás mirando el torneo.` : 'Estás mirando el torneo.') : 'Estás mirando la mesa.'}</span><span class="spacer"></span>
+      panel.innerHTML = `${pResult}<div class="row"><span class="muted">${tOn ? (st.tournament.myPlace ? `Quedaste ${place(st.tournament.myPlace)}. Estás mirando el torneo.` : 'Estás mirando el torneo.') : 'Estás mirando la mesa.'}</span><span class="spacer"></span>
         ${free ? '<button class="btn primary" id="p-sit">Sentarme</button>' : tOn ? '' : '<span class="muted">La mesa está completa.</span>'}</div>`;
       const b = document.getElementById('p-sit');
       b && b.addEventListener('click', () => sitModal(null));
@@ -1853,13 +2029,13 @@ function renderTable(code, opts = {}) {
     if (h && h.myHand) info += `<div class="my-hand-pill" aria-live="polite">🃏 Tenés: <b>${esc(h.myHand.name)}</b></div>`;
     if (h && me.waiting) info += '<div class="muted small">Vas a recibir cartas en la próxima mano.</div>';
     else if (h && me.folded) info += '<div class="muted small">Te retiraste de esta mano.</div>';
-    else if (h && h.runout) info += '<div class="muted small">🔥 All-in: nadie más puede apostar. Se dan vuelta las cartas que faltan…</div>';
+    else if (h && h.runout) info += '<div class="muted small">🔥 All-in: se dan vuelta las cartas que faltan…</div>';
     else if (h && !L) {
       const ts = st.seats[h.turnSeat];
       info += `<div class="muted small">Turno de ${esc(ts ? ts.username : '—')}…</div>`;
     }
     if (st.canShowCards) info += '<button class="btn small blue show-btn" id="p-show">👁 Mostrar mis cartas</button>';
-    let html = `<div class="my-row"><div class="my-cards">${myCards}</div><div class="my-info">${info}</div>
+    let html = `${pResult}<div class="my-row"><div class="my-cards">${myCards}</div><div class="my-info">${info}</div>
       <div class="row">${extraButtons(me)}</div></div>`;
 
     if (L) {
@@ -2332,6 +2508,10 @@ function rulesHtml() {
     <li><b>No Limit:</b> podés apostar todos tus Bs (all-in). La subida mínima es igual a la última subida (o a la big blind).</li>
     <li><b>All-in y botes secundarios:</b> si alguien va all-in por menos, solo puede ganar lo que igualó; el resto se juega en un bote secundario.</li>
     <li><b>Empates:</b> el bote se reparte. El palo nunca desempata.</li>
+  </ul>
+  <h3>Chat y comandos</h3>
+  <ul>
+    <li><b>/masaje nombre</b> — escribilo en el chat (por ejemplo <code>/masaje Andre</code>) y a ese jugador le aparecen unas manos en los hombros haciéndole masajes durante unos segundos. Sirve el nombre sin acentos, en minúsculas o solo el comienzo. Se puede pedir uno cada 8 segundos.</li>
   </ul>
   <h3>Combinaciones (de mayor a menor)</h3>
   <div class="rank-list">

@@ -51,22 +51,52 @@ function toast(msg, kind = '') {
   const box = document.getElementById('toasts');
   while (box.children.length >= 2) box.firstElementChild.remove();
   box.appendChild(el);
-  setTimeout(() => el.remove(), kind === 'err' ? 5000 : 3200);
+  // entra deslizándose y se va desvaneciéndose
+  setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 260); }, kind === 'err' ? 5000 : 3200);
 }
 
-function modal(html, onMount) {
+function modal(html, onMount, { cls = '', focus = true } = {}) {
   const root = document.getElementById('modal-root');
   const back = document.createElement('div');
-  back.className = 'modal-back';
+  back.className = `modal-back ${cls}`;
   back.innerHTML = `<div class="modal" role="dialog" aria-modal="true">${html}</div>`;
   root.appendChild(back);
-  const close = () => back.remove();
-  back.addEventListener('click', (e) => { if (e.target === back) close(); });
+  let closed = false;
+  const onKey = (e) => {
+    if (e.key !== 'Escape' || closed) return;
+    // con varias ventanas abiertas, Escape cierra solo la de arriba de todo
+    const open = [...root.querySelectorAll('.modal-back:not(.closing)')];
+    if (open[open.length - 1] !== back) return;
+    e.preventDefault(); back.dispatchEvent(new CustomEvent('modal-cancel')); close();
+  };
+  // se va con un desvanecido corto; mientras tanto ya no recibe toques
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    document.removeEventListener('keydown', onKey);
+    back.classList.add('closing');
+    setTimeout(() => back.remove(), 190);
+  };
+  document.addEventListener('keydown', onKey);
+  // un doble toque sin querer (el segundo cae en el fondo oscuro) no cierra la ventana recién abierta
+  const openedAt = performance.now();
+  back.addEventListener('click', (e) => {
+    if (e.target !== back || performance.now() - openedAt < 400) return;
+    back.dispatchEvent(new CustomEvent('modal-cancel')); close();
+  });
   back.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
   onMount && onMount(back.querySelector('.modal'), close);
-  const f = back.querySelector('input, button.primary, button');
-  f && f.focus();
+  if (focus) { const f = back.querySelector('input, button.primary, button'); f && f.focus(); }
   return close;
+}
+
+/** Tapa invisible que se traga los toques un momento (después de que algo se cierra solo). */
+function tapShield(ms) {
+  const d = document.createElement('div');
+  d.className = 'tap-shield';
+  d.setAttribute('aria-hidden', 'true');
+  document.body.appendChild(d);
+  setTimeout(() => d.remove(), ms);
 }
 
 function confirmDialog(title, text, okLabel = 'Confirmar', danger = true) {
@@ -75,7 +105,7 @@ function confirmDialog(title, text, okLabel = 'Confirmar', danger = true) {
       <div class="row"><button class="btn ghost" data-close>Cancelar</button>
       <button class="btn ${danger ? 'red' : 'primary'}" id="ok">${esc(okLabel)}</button></div>`, (m, close) => {
       m.querySelector('#ok').addEventListener('click', () => { close(); resolve(true); });
-      m.parentElement.addEventListener('click', (e) => { if (e.target === m.parentElement || e.target.hasAttribute('data-close')) resolve(false); });
+      m.parentElement.addEventListener('modal-cancel', () => resolve(false));
       m.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => resolve(false)));
     });
   });
@@ -972,6 +1002,14 @@ function renderTable(code, opts = {}) {
   let clockOffset = 0;
   let pendingSit = opts.sitAmount ? { amount: opts.sitAmount, requestId: uid() } : null;
   let sending = false;
+  // cuándo vimos empezar cada turno (para que las animaciones del turno no se reinicien al redibujar)
+  let turnSeen = { id: null, t: 0 };
+  const turnSeenAt = (id) => { if (turnSeen.id !== id) turnSeen = { id, t: performance.now() }; return turnSeen.t; };
+  let allinAsk = null; // ventana "¿Seguro que querés ir all-in?" abierta (se cierra sola si se acaba tu turno)
+  // cuándo apareció el resultado y cuándo empezó el all-in: si la mesa se redibuja en medio, sus animaciones
+  // (cartel, brillo del ganador, fichas al ganador) siguen desde donde iban en vez de cortarse o repetirse
+  let resultSeen = { at: null, t: -1e9 };
+  let runoutSeen = { n: null, t: 0 };
   let actionKey = '';
   let lastTurnSeat = null;
   let timerInt = null;
@@ -1441,6 +1479,7 @@ function renderTable(code, opts = {}) {
   const inset = (a, k) => ({ l: a.l + k, r: a.r - k, t: a.t + k, b: a.b - k });
   const unionR = (rs) => (rs.length ? { l: Math.min(...rs.map((r) => r.l)), t: Math.min(...rs.map((r) => r.t)), r: Math.max(...rs.map((r) => r.r)), b: Math.max(...rs.map((r) => r.b)) } : null);
   // tamaño normal siempre que entren; solo con la mesa llena en una pantalla chica se achican (mínimo 0.6)
+  let ssHold = { key: '', k: 1 };
   const SEAT_SCALES = [1, 0.94, 0.88, 0.82, 0.76, 0.7, 0.65, 0.6];
   let pileSpot = { key: null, x: 0, y: 0 };
   /** Elige, de una lista de corrimientos, el primero que no pisa nada (o el que menos pisa). */
@@ -1468,7 +1507,19 @@ function renderTable(code, opts = {}) {
     const msgEls = [...main.querySelectorAll('.center .result-banner, .center .bonus-banner, .center .status-line, .tz-msg > *')];
     // 1) tamaño de los jugadores: el más grande con el que nadie se pisa
     // el jugador completo: caja, personaje, manos y cartas (algunas partes se salen de la caja)
-    const seatRect = (el) => unionR([el, ...el.querySelectorAll('.figure, .avatar-svg, .hands, .hand-cards .card, .seat-box')].map(rectOf).filter((r) => r.r > r.l));
+    const seatRect = (el) => {
+      const parts = [el, ...el.querySelectorAll('.figure, .avatar-svg, .hands, .hand-cards .card, .seat-box')].map(rectOf).filter((r) => r.r > r.l);
+      // antes de que lleguen las cartas ya se les guarda el lugar: así nada salta al repartir
+      const hands = el.querySelector('.hands');
+      const hc = el.querySelector('.hand-cards');
+      if (hands && hc && !hc.querySelector('.card')) {
+        const k = parseFloat(getComputedStyle(el).scale) || 1;
+        const cw = (parseFloat(getComputedStyle(hc).getPropertyValue('--card-w')) || 21) * k;
+        const hr = rectOf(hands); const cx = (hr.l + hr.r) / 2; const half = (hr.r - hr.l) / 2 + cw + 1;
+        parts.push({ l: cx - half, r: cx + half, t: hr.t, b: hr.t + cw * 1.4 });
+      }
+      return unionR(parts);
+    };
     // el que se sale un poco de la pantalla después se corre adentro (paso 2), así que se mide ya corrido:
     // achicar a todos solo se justifica si se pisan entre ellos o tapan las cartas
     const clampIn = (r) => {
@@ -1487,8 +1538,12 @@ function renderTable(code, opts = {}) {
       }
       return sc;
     };
+    // durante una mano los jugadores pueden achicarse si hace falta, pero no agrandarse y achicarse de nuevo
+    const holdKey = `${handKey}|${Math.round(ar.width)}x${Math.round(ar.height)}|${seats.length}|${mode}`;
+    const maxK = ssHold.key === holdKey ? ssHold.k : 1;
     let best = null;
     for (const k of SEAT_SCALES) {
+      if (k > maxK + 1e-9) continue;
       area.style.setProperty('--ss', k);
       if (!seats.length) break;
       const sc = seatScore();
@@ -1496,6 +1551,7 @@ function renderTable(code, opts = {}) {
       if (sc < 30) { best = { k, sc }; break; }
     }
     if (best) area.style.setProperty('--ss', best.k);
+    ssHold = { key: holdKey, k: best ? best.k : 1 };
     // si ni achicando a los jugadores alcanza, se achican un poco las cartas de la mesa
     area.style.setProperty('--bsc', 1);
     if (best && best.sc >= 30 && boardEls.length) {
@@ -1641,6 +1697,9 @@ function renderTable(code, opts = {}) {
     const h = st.hand;
     const lr = st.lastResult;
     const resultIsNew = !!(lr && !h && lr.at !== lastResultAt) && !initial;
+    if (lr && resultSeen.at !== lr.at) resultSeen = { at: lr.at, t: resultIsNew ? performance.now() : -1e9 };
+    const rEl = lr && !h ? Math.min(1e6, performance.now() - resultSeen.t) : 1e6; // ms desde que apareció el resultado
+    area.style.setProperty('--rd', `${-Math.round(rEl)}ms`);
     const winSeats = new Set(lr && !h ? lr.winners.map((w) => w.seat) : []);
     const bestCards = new Set();
     if (lr && !h) for (const s of lr.showdown) if (winSeats.has(s.seat)) (s.bestCards || []).forEach((c) => bestCards.add(c));
@@ -1660,9 +1719,12 @@ function renderTable(code, opts = {}) {
     const animating = (i) => i >= boardFrom || (boardAnim.t[i] && nowT < boardAnim.t[i].t0 + boardAnim.t[i].flipAt + 420);
     const flip = (i) => (animating(i) ? ` flip-in down pre" data-deal="${i}` : '');
     const potTotal = h ? h.totalPot : lr ? lr.pots.reduce((a, p) => a + p.amount, 0) : 0;
+    if (h && h.runout && runoutSeen.n !== h.number) runoutSeen = { n: h.number, t: initial ? -1e9 : nowT };
+    const allinLine = h && h.runout ? `<div class="status-line allin-line" style="animation-delay:${-Math.round(Math.min(1e6, nowT - runoutSeen.t))}ms">🔥 All-in · se dan vuelta las cartas que faltan</div>` : '';
     const resultHtml = () => {
-      let x = `<div class="result-banner ${resultIsNew ? 'enter' : ''}">${resultText(lr)}</div>`;
-      if (lr.bonus72 && lr.bonus72.length) x += lr.bonus72.map((b) => `<div class="bonus-banner ${resultIsNew ? 'enter' : ''}">🎉 ${esc(b.username)} se lleva ${bs(b.amount)} por ganar con 7 y 2</div>`).join('');
+      const enter = rEl < 950 ? 'enter' : '';
+      let x = `<div class="result-banner ${enter}">${resultText(lr)}</div>`;
+      if (lr.bonus72 && lr.bonus72.length) x += lr.bonus72.map((b) => `<div class="bonus-banner ${enter}">🎉 ${esc(b.username)} se lleva ${bs(b.amount)} por ganar con 7 y 2</div>`).join('');
       if (lr.shown && lr.shown.length) x += `<div class="status-line">👁 ${lr.shown.map((s) => `${esc(s.username)} mostró ${miniCards(s.cards)}`).join(' · ')}</div>`;
       if (lr.pots.length > 1) x += `<div class="pots">${lr.pots.map((p, i) => `<span class="pot">${i === 0 ? 'Principal' : `Secundario ${i}`}: ${fmt(p.amount)} → ${p.winners.map((w) => esc(w.username)).join(', ')}</span>`).join('')}</div>`;
       const tEnd = st.tournament && st.tournament.finishing;
@@ -1683,7 +1745,7 @@ function renderTable(code, opts = {}) {
       }
       const side = h && h.pots.length > 1 ? `<span class="tz-side">${h.pots.slice(1).map((p, i) => `lateral ${i + 1}: ${fmt(p.amount)}`).join(' · ')}</span>` : '';
       feltInner += `<div class="tz-pot"><span>POT</span>${potTotal ? `<b>${fmt(potTotal)}</b>` : ''}${side}</div>`;
-      if (h && h.runout) feltInner += '<div class="tz-msg"><div class="status-line allin-line">🔥 All-in · se dan vuelta las cartas que faltan</div></div>';
+      if (h && h.runout) feltInner += `<div class="tz-msg">${allinLine}</div>`;
       if (!h) feltInner += `<div class="tz-msg">${lr ? resultHtml() : `<div class="status-line">${waitingText()}</div>`}</div>`;
     } else {
       let center = '<div class="board">';
@@ -1693,7 +1755,7 @@ function renderTable(code, opts = {}) {
         const side = h.pots.length > 1 ? h.pots.map((p, i) => `<span class="pot">${i === 0 ? 'Principal' : `Secundario ${i}`}: ${fmt(p.amount)}</span>`).join('') : '';
         center += `<div class="pots"><span class="pot"><span class="chip-ico">●</span> Bote: ${fmt(h.totalPot)}</span></div>`;
         if (side) center += `<div class="pots">${side}</div>`;
-        center += h.runout ? `<div class="status-line allin-line">🔥 All-in · se dan vuelta las cartas que faltan</div>`
+        center += h.runout ? allinLine
           : `<div class="status-line">Mano #${h.number}<span class="street-lbl"> · ${({ preflop: 'Preflop', flop: 'Flop', turn: 'Turn', river: 'River' })[h.street]}</span></div>`;
       } else if (lr) {
         center += resultHtml();
@@ -1719,7 +1781,7 @@ function renderTable(code, opts = {}) {
       collectedNow = true;
     }
     if (initial) { pileDrawn = pileColors.length; collectedNow = false; }
-    const showPile = handKey != null && pileColors.length && !(lr && !h && pileFadeFor === lr.at && !resultIsNew);
+    const showPile = handKey != null && pileColors.length && !(lr && !h && pileFadeFor === lr.at && rEl >= 1450);
     if (showPile) {
       const R = rng(handKey * 7919 + 13);
       const chips = pileColors.map((c, i) => {
@@ -1753,7 +1815,7 @@ function renderTable(code, opts = {}) {
       }
       const isTurn = h && h.turnSeat === i;
       const me = i === st.mySeat;
-      const cls = ['seat', isTurn ? 'turn' : '', me ? 'me' : '', s.folded ? 'folded' : '', h && s.allIn && !s.folded ? 'allin' : '', winSeats.has(i) && resultIsNew ? 'winner' : ''].join(' ');
+      const cls = ['seat', isTurn ? 'turn' : '', me ? 'me' : '', s.folded ? 'folded' : '', h && s.allIn && !s.folded ? 'allin' : '', winSeats.has(i) && rEl < 4100 ? 'winner' : ''].join(' ');
       let inner = '';
       if (s.cards && (!me || !h || s.hasCards)) inner = s.cards.map((c) => cardHtml(c, bestCards.has(c) ? 'win' : '')).join('');
       else if (s.hasCards) inner = `${cardHtml(null)}${cardHtml(null)}`;
@@ -1798,8 +1860,10 @@ function renderTable(code, opts = {}) {
       const bubOn = !!(bub && bub.until > Date.now());
       const bubCls = p.y < 34 && Math.abs(p.x - 50) < 12 ? ' side' : `${p.y < 34 ? ' below' : ''}${p.x < 24 ? ' to-right' : p.x > 76 ? ' to-left' : ''}`;
       // el globo va en su propia capa, por encima de todos los jugadores
-      if (bubOn) bubbleHtml += `<div class="bubble-anchor${bubCls}" data-seat="${i}" style="left:${p.x}%;top:${p.y}%"><div class="bubble${bubCls}">${esc(bub.text)}</div></div>`;
-      html += `<div class="${cls}" data-seat="${i}" style="left:${p.x}%;top:${p.y}%">
+      // el globo sigue su animación (aparece, se queda, se desvanece) aunque la mesa se redibuje
+      if (bubOn) bubbleHtml += `<div class="bubble-anchor${bubCls}" data-seat="${i}" style="left:${p.x}%;top:${p.y}%;--bd:${-(Date.now() - (bub.at || Date.now()))}ms"><div class="bubble${bubCls}">${esc(bub.text)}</div></div>`;
+      const tdel = isTurn ? `;--td:${-Math.min(2000, Math.round(nowT - turnSeenAt(h.turnId)))}ms` : '';
+      html += `<div class="${cls}" data-seat="${i}" style="left:${p.x}%;top:${p.y}%${tdel}">
         ${figure}
         <div class="seat-box">
           <div class="markers">${marks}</div>
@@ -1897,11 +1961,24 @@ function renderTable(code, opts = {}) {
     box.querySelectorAll('[data-quick]').forEach((b) => b.addEventListener('click', () => sendChat({ quick: Number(b.dataset.quick) })));
   }
 
+  let chatSending = false;
   async function sendChat(payload) {
-    const r = await call('table:chat', payload);
+    if (chatSending) return false; // doble toque en "Enviar": se manda una sola vez
+    chatSending = true;
+    const btn = document.querySelector('#chat-form button');
+    if (btn) btn.disabled = true;
+    let r;
+    try { r = await call('table:chat', payload); } finally { chatSending = false; if (btn) btn.disabled = false; }
     if (!r.ok) { toast(r.error, 'err'); return false; }
-    // en el celular el chat tapa la mesa: se cierra para que veas tu mensaje en el globo
-    if (window.innerWidth < 700 && st && st.mySeat != null) setChatOpen(false);
+    // en el celular el chat tapa la mesa: se cierra para que veas tu mensaje en el globo.
+    // Justo debajo están los botones de la mano: por un momento no se aceptan toques,
+    // así un segundo toque en "Enviar" no termina en All-in o Retirarse.
+    if (window.innerWidth < 700 && st && st.mySeat != null) {
+      tapShield(750);
+      const inp = document.getElementById('chat-input');
+      if (inp && document.activeElement === inp) inp.blur();
+      setChatOpen(false);
+    }
     return true;
   }
 
@@ -1921,7 +1998,7 @@ function renderTable(code, opts = {}) {
     list.scrollTop = list.scrollHeight;
     if (fromHistory) return;
     if (m.seat != null) {
-      bubbles.set(m.seat, { text: m.text, until: Date.now() + 4500 });
+      bubbles.set(m.seat, { text: m.text, at: Date.now(), until: Date.now() + 4500 });
       drawTable();
       clearTimeout(bubbleTimer);
       bubbleTimer = setTimeout(() => drawTable(), 4600);
@@ -1943,9 +2020,21 @@ function renderTable(code, opts = {}) {
     b.classList.toggle('hidden', unread === 0);
   }
 
+  let chatAnimTimer = 0;
   function setChatOpen(open) {
     chatOpen = open;
-    document.getElementById('chat').classList.toggle('hidden', !open);
+    // entra y sale deslizándose en vez de aparecer de golpe
+    const drawer = document.getElementById('chat');
+    clearTimeout(chatAnimTimer);
+    drawer.classList.remove('opening', 'closing');
+    if (open) {
+      drawer.classList.remove('hidden');
+      void drawer.offsetWidth;
+      drawer.classList.add('opening');
+    } else if (!drawer.classList.contains('hidden')) {
+      drawer.classList.add('closing');
+      chatAnimTimer = setTimeout(() => { drawer.classList.add('hidden'); drawer.classList.remove('closing'); }, 210);
+    }
     document.querySelector('.table-page').classList.toggle('chat-open', open);
     if (open) {
       unread = 0; updateBadge();
@@ -1956,6 +2045,11 @@ function renderTable(code, opts = {}) {
   }
   document.getElementById('t-chat').addEventListener('click', () => setChatOpen(!chatOpen));
   document.getElementById('chat-close').addEventListener('click', () => setChatOpen(false));
+  // tocar "Enviar" no le saca el foco al texto: en el celular el teclado no se cierra a mitad del toque
+  // (eso movía la pantalla y el toque caía en otro botón)
+  const chatSendBtn = document.querySelector('#chat-form button');
+  chatSendBtn.addEventListener('mousedown', (e) => e.preventDefault());
+  chatSendBtn.addEventListener('pointerdown', (e) => { if (e.pointerType === 'mouse') e.preventDefault(); });
   document.getElementById('chat-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const inp = document.getElementById('chat-input');
@@ -2012,8 +2106,10 @@ function renderTable(code, opts = {}) {
       st.gameStarted, st.canStart, me && me.pendingRebuy, st.table.status, h && h.turnSeat, me && me.leaving, me && me.folded, st.canShowCards,
       h && h.myHand && h.myHand.name, h && h.board.length, !h && st.lastResult && st.lastResult.at,
       st.tournament && st.tournament.rebuy && [st.tournament.rebuy.can, st.tournament.rebuy.pending, st.tournament.rebuy.bustLeftMs != null]]);
+    if (allinAsk && (!L || h.turnId !== allinAsk.turnId)) allinAsk.close();
     if (key === actionKey) return;
     actionKey = key;
+    panel.style.minHeight = ''; panel.classList.remove('reserved', 'turn-in');
 
     if (st.table.status !== 'open' && st.tournament) {
       panel.innerHTML = '<div class="row"><b>El torneo terminó.</b><span class="spacer"></span><button class="btn" id="p-acc">Ver resultado</button><a class="btn primary" href="/historial" data-link>Ver historial</a></div>';
@@ -2047,6 +2143,7 @@ function renderTable(code, opts = {}) {
         <div class="actions"><button class="btn primary" id="p-trebuy">💵 Recomprar · ${bs(tt.entry)}</button><button class="btn" id="p-tdecline">👀 Observar</button></div>
       </div>`;
       panel.classList.remove('my-turn');
+      reservePanel(panel, me);
       bindPanel(null);
       return;
     }
@@ -2066,24 +2163,7 @@ function renderTable(code, opts = {}) {
       <div class="row">${extraButtons(me)}</div></div>`;
 
     if (L) {
-      const aggressive = L.canBet || L.canRaise;
-      html += `<div class="facts">${L.toCall > 0 ? `Para igualar: <b>${fmt(L.callAmount)}</b>${L.callAmount < L.toCall ? ' (all-in)' : ''}` : 'No hay apuesta para igualar'}
-        ${aggressive ? ` · ${L.canBet ? 'Apuesta mínima' : 'Subida mínima a'}: <b>${fmt(L.minTo)}</b> · Máximo: <b>${fmt(L.maxTo)}</b>` : ''}</div>`;
-      if (aggressive && L.maxTo > L.minTo) {
-        const pot = h.totalPot;
-        const potRaise = Math.min(L.maxTo, Math.max(L.minTo, L.currentBet + L.toCall + pot));
-        const half = Math.min(L.maxTo, Math.max(L.minTo, L.currentBet + Math.floor((pot + L.toCall) / 2)));
-        html += `<div class="sizer"><input type="range" id="amt-range" min="${L.minTo}" max="${L.maxTo}" step="1" value="${L.minTo}" aria-label="Importe">
-          <input type="number" id="amt" inputmode="numeric" min="${L.minTo}" max="${L.maxTo}" value="${L.minTo}" aria-label="Importe exacto"></div>
-          <div class="quick"><button class="btn" data-q="${L.minTo}">Mínimo</button><button class="btn" data-q="${half}">½ bote</button><button class="btn" data-q="${potRaise}">Bote</button></div>`;
-      }
-      html += '<div class="actions">';
-      html += '<button class="btn red" data-act="fold">Retirarse</button>';
-      if (L.canCheck) html += '<button class="btn" data-act="check">Pasar</button>';
-      if (L.canCall) html += `<button class="btn blue" data-act="call">${L.callAmount >= L.stack ? 'Igualar all-in' : 'Igualar'} ${fmt(L.callAmount)}</button>`;
-      if (aggressive && L.maxTo > L.minTo) html += `<button class="btn green" data-act="${L.canBet ? 'bet' : 'raise'}" id="agg-btn">${L.canBet ? 'Apostar' : 'Subir a'} ${fmt(L.minTo)}</button>`;
-      if (L.canAllIn && !(L.canCall && L.callAmount >= L.stack)) html += `<button class="btn primary" data-act="allin">All-in ${fmt(L.stack + L.bet)}</button>`;
-      html += '</div>';
+      html += turnHtml(L, h);
     } else if (!st.gameStarted) {
       html += `<div class="actions">
         <button class="btn ${me.ready ? '' : 'green'}" id="p-ready">${me.ready ? 'Ya no estoy listo' : 'Estoy listo'}</button>
@@ -2093,8 +2173,88 @@ function renderTable(code, opts = {}) {
         Invitá amigos con el botón 🔗.</div>`;
     }
     panel.innerHTML = html;
+    const wasTurn = panel.classList.contains('my-turn');
     panel.classList.toggle('my-turn', !!L);
+    // los botones de tu turno aparecen con un fundido corto (solo cuando empieza el turno)
+    if (L && !wasTurn) {
+      panel.classList.add('turn-in');
+      clearTimeout(turnInTimer);
+      turnInTimer = setTimeout(() => panel.classList.remove('turn-in'), 450);
+    } else if (!L) panel.classList.remove('turn-in');
+    reservePanel(panel, me);
     bindPanel(L);
+  }
+
+  /** Lo que aparece cuando te toca: importes, atajos y botones. */
+  function turnHtml(L, h) {
+    let out = '';
+    const aggressive = L.canBet || L.canRaise;
+    out += `<div class="facts">${L.toCall > 0 ? `Para igualar: <b>${fmt(L.callAmount)}</b>${L.callAmount < L.toCall ? ' (all-in)' : ''}` : 'No hay apuesta para igualar'}
+      ${aggressive ? `<span class="facts-more"> · ${L.canBet ? 'Apuesta mínima' : 'Subida mínima a'}: <b>${fmt(L.minTo)}</b> · Máximo: <b>${fmt(L.maxTo)}</b></span>` : ''}</div>`;
+    if (aggressive && L.maxTo > L.minTo) {
+      const pot = h.totalPot;
+      const potRaise = Math.min(L.maxTo, Math.max(L.minTo, L.currentBet + L.toCall + pot));
+      const half = Math.min(L.maxTo, Math.max(L.minTo, L.currentBet + Math.floor((pot + L.toCall) / 2)));
+      out += `<div class="sizer"><input type="range" id="amt-range" min="${L.minTo}" max="${L.maxTo}" step="1" value="${L.minTo}" aria-label="Importe">
+        <input type="number" id="amt" inputmode="numeric" min="${L.minTo}" max="${L.maxTo}" value="${L.minTo}" aria-label="Importe exacto"></div>
+        <div class="quick"><button class="btn" data-q="${L.minTo}">Mínimo</button><button class="btn" data-q="${half}">½ bote</button><button class="btn" data-q="${potRaise}">Bote</button></div>`;
+    }
+    out += '<div class="actions">';
+    out += '<button class="btn red" data-act="fold">Retirarse</button>';
+    if (L.canCheck) out += '<button class="btn" data-act="check">Pasar</button>';
+    if (L.canCall) out += `<button class="btn blue" data-act="call">${L.callAmount >= L.stack ? 'Igualar all-in' : 'Igualar'} ${fmt(L.callAmount)}</button>`;
+    if (aggressive && L.maxTo > L.minTo) out += `<button class="btn green" data-act="${L.canBet ? 'bet' : 'raise'}" id="agg-btn">${L.canBet ? 'Apostar' : 'Subir a'} ${fmt(L.minTo)}</button>`;
+    if (L.canAllIn && !(L.canCall && L.callAmount >= L.stack)) out += `<button class="btn primary" data-act="allin">All-in ${fmt(L.stack + L.bet)}</button>`;
+    out += '</div>';
+    return out;
+  }
+
+  // El panel de abajo guarda el alto que tiene cuando te toca, así la mesa no se agranda y
+  // se achica en cada turno (en la compu y en el celular vertical; en horizontal va al costado).
+  let turnPanelH = 0; let turnPanelFor = ''; let turnInTimer = 0;
+  function reservePanel(panel, me) {
+    const sizeKey = `${window.innerWidth}x${window.innerHeight}`;
+    if (sizeKey !== turnPanelFor) { turnPanelFor = sizeKey; turnPanelH = 0; }
+    panel.style.minHeight = '';
+    panel.classList.remove('reserved');
+    const bottom = panel.offsetWidth > window.innerWidth * 0.6;
+    const playing = !!(me && st.gameStarted && st.table.status === 'open');
+    if (!bottom || !playing) return;
+    if (!turnPanelH) turnPanelH = measureTurnPanel(panel, me);
+    turnPanelH = Math.max(turnPanelH, panel.offsetHeight);
+    const hh = Math.min(turnPanelH, Math.round(window.innerHeight * 0.58));
+    // en pantallas chicas se reserva solo lo que deja a la mesa con lugar de sobra
+    const stage = document.querySelector('.table-stage');
+    const room = stage ? stage.offsetHeight - Math.max(340, Math.round(window.innerHeight * 0.5)) : 0;
+    const extra = Math.min(hh - panel.offsetHeight, room);
+    if (extra > 8) { panel.style.minHeight = `${panel.offsetHeight + extra}px`; panel.classList.add('reserved'); }
+  }
+  /** Mide (sin mostrarlo) cómo queda el panel de tu turno con todos sus controles. */
+  function measureTurnPanel(panel, me) {
+    // el caso más largo: hay que igualar, se puede subir, textos con importes grandes
+    const big = Math.max(888888, me.stack * 10);
+    const fakeL = { canBet: false, canRaise: true, canCall: true, canCheck: false, canAllIn: true, toCall: Math.round(big / 10), callAmount: Math.round(big / 10), stack: big, bet: 0, minTo: Math.round(big / 5), maxTo: big, currentBet: Math.round(big / 10) };
+    const cards = `<div class="my-cards">${cardHtml('As', '')}${cardHtml('Kd', '')}</div>`;
+    const pill = '<div class="my-hand-pill">🃏 Tenés: <b>Doble pareja de Dieces y Cuatros</b></div>';
+    const measure = (cls, html) => {
+      const ghost = document.createElement('div');
+      ghost.className = `${panel.className.replace(/\b(my-turn|reserved|turn-in)\b/g, '')} ${cls}`;
+      ghost.style.cssText = `position:fixed;left:0;top:0;width:${panel.offsetWidth}px;visibility:hidden;pointer-events:none;min-height:0;height:auto`;
+      ghost.setAttribute('aria-hidden', 'true');
+      ghost.innerHTML = html;
+      ghost.querySelectorAll('[id]').forEach((x) => x.removeAttribute('id'));
+      panel.parentElement.appendChild(ghost);
+      const hgt = ghost.offsetHeight;
+      ghost.remove();
+      return hgt;
+    };
+    // tu turno con todos los controles, y el momento entre manos (resultado + "Mostrar mis cartas")
+    const turn = measure('my-turn', `<div class="my-row">${cards}<div class="my-info"><div class="big">${fmt(me.stack)}</div>${pill}</div>
+      <div class="row">${extraButtons(me)}</div></div>${turnHtml(fakeL, { totalPot: Math.round(big / 3) })}`);
+    const between = measure('', `<div class="p-result">🏆 Jugador gana ${fmt(big)} con Doble pareja de Dieces y Cuatros</div>
+      <div class="my-row">${cards}<div class="my-info"><div class="big">${fmt(me.stack)}</div>${pill}<div class="muted small">Te retiraste de esta mano.</div>
+      <button class="btn small blue show-btn">👁 Mostrar mis cartas</button></div><div class="row">${extraButtons(me)}</div></div>`);
+    return Math.max(turn, between);
   }
 
   function extraButtons(me) {
@@ -2159,12 +2319,42 @@ function renderTable(code, opts = {}) {
         payload.amount = v;
         if (v === L.maxTo) { payload.type = 'allin'; delete payload.amount; }
       }
+      // todo lo que pone todas tus fichas (All-in, subir al máximo o igualar con todo) se confirma antes
+      if (payload.type === 'allin' || (type === 'call' && L.callAmount >= L.stack)) {
+        if (allinAsk) return;
+        const ok = await confirmAllIn(L.stack, payload.turnId);
+        if (!ok) return;
+        if (!st.hand || st.hand.turnId !== payload.turnId || st.hand.turnSeat !== st.mySeat) { toast('Ya no es tu turno', 'err'); return; }
+        if (sending) return;
+      }
       sending = true;
       document.querySelectorAll('[data-act]').forEach((x) => { x.disabled = true; });
       const r = await call('table:action', payload);
       sending = false;
       if (!r.ok) { toast(r.error, 'err'); actionKey = ''; drawPanel(); }
     }));
+  }
+
+  /** "¿Seguro que querés ir all-in?": el botón de confirmar tarda un instante en activarse,
+   *  así un doble toque sin querer (o un toque que se escapa del chat) no confirma. */
+  function confirmAllIn(stack, turnId) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => { if (done) return; done = true; allinAsk = null; resolve(v); };
+      const close = modal(`<div class="allin-ask"><div class="allin-ico" aria-hidden="true">🔥</div>
+        <h2>¿Seguro que querés ir all-in?</h2>
+        <p>Vas a poner <b>todas tus fichas (${fmt(stack)})</b> en esta mano.</p>
+        <div class="row"><button type="button" class="btn ghost" data-close id="ai-no">Cancelar</button>
+        <button type="button" class="btn primary" id="ai-yes" disabled>Sí, all-in</button></div></div>`, (m, cl) => {
+        const yes = m.querySelector('#ai-yes');
+        setTimeout(() => { if (!done) yes.disabled = false; }, 450);
+        yes.addEventListener('click', () => { if (yes.disabled) return; cl(); finish(true); });
+        m.querySelector('#ai-no').addEventListener('click', () => finish(false));
+        m.parentElement.addEventListener('modal-cancel', () => finish(false));
+        m.querySelector('#ai-no').focus();
+      }, { cls: 'allin-modal', focus: false });
+      allinAsk = { turnId, close: () => { close(); finish(false); } };
+    });
   }
 
   function sitModal(seat) {
@@ -2303,7 +2493,13 @@ function renderTable(code, opts = {}) {
     });
   });
 
-  const onResize = () => { fitArea(); pendingAnims.clear(); drawTable(); };
+  const onResize = () => {
+    fitArea(); pendingAnims.clear();
+    // el alto guardado del panel se recalcula sin redibujarlo (si estás escribiendo un importe, no se pierde)
+    const pnl = document.getElementById('panel');
+    if (pnl && st) reservePanel(pnl, st.mySeat != null ? st.seats[st.mySeat] : null);
+    drawTable();
+  };
   fitArea();
   window.addEventListener('resize', onResize);
   // Si cambia el espacio de la mesa (panel de abajo, barra del torneo, teclado), se redibuja todo junto:

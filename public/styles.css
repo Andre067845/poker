@@ -808,7 +808,6 @@ input[readonly] { opacity: .75; }
 /* en el celular vertical el crupier es más chico y sin cartel, para que entren las fichas del pozo */
 .table-area.tz.tzv-phone .dealer-fig { scale: .82; }
 .table-area.tz.tzv-phone .dealer-tag { display: none; }
-@keyframes popSide { from { opacity: 0; scale: .7; } to { opacity: 1; scale: 1; } }
 /* el que se retira se ve apagado, pero sin volverse transparente (no se ve el tapiz a través) */
 .seat.folded .seat-box { opacity: 1 !important; background: rgb(12, 18, 15); }
 .table-area.tz .seat.folded .seat-box { background: rgb(10, 10, 10); }
@@ -899,3 +898,101 @@ input[readonly] { opacity: .75; }
 .bubble-anchor.side .bubble::after { left: -10px; top: 50%; bottom: auto; transform: translateY(-50%); border: 6px solid transparent; border-right-color: #fff; border-top-color: transparent; }
 @media (max-width: 700px) { .bubble-anchor.side .bubble { left: calc(44px * var(--ss, 1)); } }
 @keyframes popSide { from { opacity: 0; translate: -6px 0; } to { opacity: 1; translate: 0 0; } }
+
+/* ===== v1.07: confirmación de all-in y movimientos suaves ===== */
+.modal-back.closing { animation: fadeOut .18s ease-in forwards; pointer-events: none; }
+.modal-back.closing .modal { animation: modalOut .18s ease-in forwards; }
+@keyframes fadeOut { from { opacity: 1; } to { opacity: 0; } }
+@keyframes modalOut { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(8px) scale(.98); } }
+.allin-modal .modal { max-width: 360px; text-align: center; border-color: rgba(231,76,60,.55); }
+.allin-ask h2 { margin: .2em 0 .35em; font-size: 1.25rem; }
+.allin-ask p { margin: 0 0 1em; color: var(--muted); }
+.allin-ask p b { color: var(--text, #fff); }
+.allin-ico { font-size: 2rem; line-height: 1; }
+.allin-ask .row { justify-content: center; gap: 10px; }
+.allin-ask .row .btn { flex: 1; min-height: 46px; }
+.allin-modal #ai-yes { transition: opacity .25s ease, filter .25s ease; }
+.allin-modal #ai-yes:disabled { opacity: .5; cursor: default; }
+.tap-shield { position: fixed; inset: 0; z-index: 95; background: transparent; touch-action: none; }
+/* chat: entra y sale deslizándose */
+.chat-drawer.opening { animation: chatInSide .28s cubic-bezier(.2,.8,.25,1) both; }
+.chat-drawer.closing { animation: chatOutSide .2s cubic-bezier(.4,0,.8,.4) both; }
+@keyframes chatInSide { from { transform: translateX(100%); opacity: .6; } to { transform: none; opacity: 1; } }
+@keyframes chatOutSide { from { transform: none; opacity: 1; } to { transform: translateX(100%); opacity: .6; } }
+@keyframes chatInUp { from { transform: translateY(100%); opacity: .6; } to { transform: none; opacity: 1; } }
+@keyframes chatOutUp { from { transform: none; opacity: 1; } to { transform: translateY(100%); opacity: .6; } }
+@media (max-width: 700px) {
+  .chat-drawer.opening { animation-name: chatInUp; }
+  .chat-drawer.closing { animation-name: chatOutUp; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .chat-drawer.opening { animation-name: chatInSide; }
+  .chat-drawer.closing { animation-name: chatOutSide; }
+}
+
+/* panel de abajo: alto fijo mientras jugás; los controles de tu turno entran con un fundido */
+.action-panel.reserved { align-content: center; }
+.action-panel.turn-in .facts, .action-panel.turn-in .sizer, .action-panel.turn-in .quick, .action-panel.turn-in .actions { animation: panelIn .3s cubic-bezier(.2,.8,.3,1) both; }
+.action-panel.turn-in .sizer { animation-delay: .03s; }
+.action-panel.turn-in .quick { animation-delay: .06s; }
+.action-panel.turn-in .actions { animation-delay: .09s; }
+@keyframes panelIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+/* a quién le toca: el brillo aparece suave (y no se reinicia cuando se redibuja la mesa) */
+.seat.turn .seat-box { animation: turnIn .45s ease-out var(--td, 0ms) both; }
+.seat.turn .figure .avatar-svg { animation: turnAvIn .45s ease-out var(--td, 0ms) both; }
+@keyframes turnIn { from { border-color: var(--line); box-shadow: 0 0 0 0 rgba(242,193,78,0); } }
+@keyframes turnAvIn { from { filter: drop-shadow(0 0 0 rgba(242,193,78,0)); } }
+/* globos del chat: aparecen, se quedan y se desvanecen */
+.bubble-anchor .bubble, .bubble-anchor.side .bubble { animation: bubbleLife 4.5s linear var(--bd, 0ms) both; }
+@keyframes bubbleLife { 0% { opacity: 0; scale: .88; } 5% { opacity: 1; scale: 1; } 92% { opacity: 1; scale: 1; } 100% { opacity: 0; scale: .97; } }
+/* avisos: entran y salen suaves */
+.toast { animation: toastIn .3s cubic-bezier(.2,.8,.3,1) both; }
+.toast.out { animation: toastOut .25s ease-in forwards; }
+@keyframes toastIn { from { opacity: 0; transform: translateY(-8px) scale(.98); } to { opacity: 1; transform: none; } }
+@keyframes toastOut { to { opacity: 0; transform: translateY(-6px) scale(.98); } }
+/* botones: respuesta suave al tocar */
+.btn { transition: filter .18s ease, transform .12s ease, opacity .2s ease, background-color .2s ease, border-color .2s ease; }
+.btn:active:not(:disabled) { transform: scale(.97); }
+.p-result { animation: fadeIn .35s ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-drawer.opening, .chat-drawer.closing, .modal-back.closing, .modal-back.closing .modal, .toast, .toast.out,
+  .action-panel.turn-in .facts, .action-panel.turn-in .sizer, .action-panel.turn-in .quick, .action-panel.turn-in .actions,
+  .seat.turn .seat-box, .seat.turn .figure .avatar-svg, .p-result { animation: none !important; }
+  .bubble-anchor .bubble, .bubble-anchor.side .bubble { animation: none !important; }
+}
+/* celular chico: durante tu turno se esconden Recargar/Abandonar (vuelven al terminar el turno) */
+@media (max-width: 420px) and (orientation: portrait) {
+  .action-panel.my-turn .my-row .row { display: none; }
+}
+/* celular horizontal: el panel va al costado, nunca se le reserva alto */
+@media (orientation: landscape) and (max-height: 520px) { .action-panel { min-height: 0 !important; } }
+/* celular angosto: el mínimo y el máximo ya se leen en los botones (Subir a…, All-in…) */
+@media (max-width: 420px) and (orientation: portrait) {
+  .action-panel.my-turn .facts-more { display: none; }
+}
+/* celular bajito (iPhone SE y parecidos): el panel de tu turno más compacto, así la mesa no queda tan chica.
+   "Para igualar" ya está en el botón Igualar. */
+@media (max-height: 620px) and (orientation: portrait) {
+  .action-panel.my-turn { gap: 4px; }
+  .action-panel.my-turn .facts { display: none; }
+  .action-panel.my-turn .my-cards .card { --card-w: 32px; }
+  .action-panel.my-turn .quick .btn { min-height: 28px; }
+  .action-panel.my-turn .actions .btn { min-height: 42px; }
+}
+/* la caja invisible alrededor de cada jugador no ataja toques: solo lo que se ve (personaje y recuadro) */
+.table-area .seat { pointer-events: none; }
+.table-area .seat .figure, .table-area .seat .seat-box { pointer-events: auto; }
+/* compu con pantalla bajita: en tu turno los atajos (Mínimo, ½ bote, Bote) van al lado del deslizador */
+@media (min-width: 701px) and (max-height: 820px) and (orientation: landscape) and (min-height: 521px) {
+  .action-panel.my-turn { grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; }
+  .action-panel.my-turn > * { grid-column: 1 / -1; }
+  .action-panel.my-turn > .sizer { grid-column: 1; }
+  .action-panel.my-turn > .quick { grid-column: 2; flex-wrap: nowrap; align-self: center; }
+  .action-panel.my-turn .actions .btn { min-height: 46px; }
+}
+/* animaciones del resultado (cartel, brillo del ganador, pozo al ganador): si la mesa se redibuja en medio,
+   siguen desde donde iban. --rd = menos los milisegundos desde que apareció el resultado */
+.result-banner.enter, .bonus-banner.enter { animation-delay: calc(.35s + var(--rd, 0ms)); }
+.bonus-banner:not(.enter) { animation: none; }
+.seat.winner .seat-box { animation-delay: calc(.9s + var(--rd, 0ms)); }
+.pile.to-winner { animation-delay: calc(.95s + var(--rd, 0ms)); }

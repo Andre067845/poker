@@ -1,7 +1,21 @@
 // Novedades de wakapoker. En cada actualización: subir VERSION y agregar la entrada nueva ARRIBA de todo.
-export const VERSION = '1.06';
+export const VERSION = '1.07';
 
 export const CHANGELOG = [
+  {
+    version: '1.07',
+    date: '2027-01-02',
+    title: 'Confirmación de all-in y movimientos más suaves',
+    changes: [
+      'Nuevo: antes de ir all-in el juego te pregunta "¿Seguro que querés ir all-in?". El botón para confirmar se activa después de un instante, así un doble toque sin querer no te hace jugar todas tus fichas.',
+      'También pregunta cuando subís al máximo o cuando igualar te deja sin fichas. Si se te acaba el tiempo con la pregunta abierta, se cierra sola.',
+      'Arreglado: el botón de enviar del chat. Un doble toque manda el mensaje una sola vez y el toque de más ya no cae en All-in ni en otro botón de la mano. Al enviar, el teclado no se cierra a mitad del toque.',
+      'Más suave: el chat entra y sale deslizándose, las ventanas y los avisos aparecen y se van con un fundido, los globos de chat se desvanecen en vez de desaparecer de golpe y el brillo de a quién le toca aparece suave.',
+      'Los carteles de all-in y del ganador, el brillo del ganador y las fichas que van al ganador ya no parpadean ni se cortan si alguien escribe en el chat justo en ese momento.',
+      'El panel de abajo mantiene su alto mientras jugás, así la mesa no salta cada vez que te toca. Los jugadores ya no cambian de tamaño en medio de una mano.',
+      'En celulares chicos y compus con pantalla bajita el panel de tu turno es más compacto: la mesa se ve más grande y, con la mesa llena, los jugadores ya no se pisan.',
+    ],
+  },
   {
     version: '1.06',
     date: '2026-12-30',
